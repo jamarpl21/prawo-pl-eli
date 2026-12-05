@@ -1,7 +1,7 @@
 ---
 name: prawo-pl-orzeczenia-ms
 metadata:
-  version: "2.7.0"
+  version: "2.7.1"
 description: >-
   Pobiera orzeczenia sądów powszechnych (SA/SO/SR) bezpośrednio z Portalu Orzeczeń
   Ministerstwa Sprawiedliwości (orzeczenia.ms.gov.pl). Używaj, gdy użytkownik wskazuje
@@ -34,7 +34,7 @@ MS="${CLAUDE_PLUGIN_ROOT}/skills/prawo-pl-orzeczenia-ms/scripts/orzeczenia_ms.py
 #    sprawdzana w kodzie przed zapisem i przed każdym uruchomieniem; niezgodna = helper nie startuje.
 [ -f "$MS" ] || MS=$(python3 - <<'EOF'
 import hashlib, os, sys, urllib.request
-WERSJA, SHA256 = "2.7.0", "9f97cf0ae8b40683fe01bb8ebd6dab8bb2107b2ee2a959ee860d7814daa485e5"
+WERSJA, SHA256 = "2.7.1", "38fcc958695b09b7d1f900550406faa640ebf5e4e52f20a9aef224f95eef7ea6"
 URL = f"https://raw.githubusercontent.com/jamarpl21/prawo-pl-eli/v{WERSJA}/plugins/prawo-pl-orzeczenia-ms/skills/prawo-pl-orzeczenia-ms/scripts/orzeczenia_ms.py"
 p = os.path.join(os.environ.get("TMPDIR", "/tmp"), f"prawo-pl-orzeczenia-ms-{WERSJA}", "orzeczenia_ms.py")
 try:

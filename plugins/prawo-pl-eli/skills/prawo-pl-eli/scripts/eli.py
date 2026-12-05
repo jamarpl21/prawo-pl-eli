@@ -8,6 +8,8 @@ Operacje WYŁĄCZNIE read-only (GET). Źródło pierwotne prawa polskiego: Dzien
 Komendy:
   szukaj ["<fraza>"] [--typ T] [--rok R] [--wyd DU|MP] [--haslo H] [--obowiazujace] [--limit N] [--offset N]
   meta <sygnatura...>            np. meta DU 2024 18  |  meta "Dz.U. 2024 poz. 18"  |  meta WDU20240000018
+                                 numer zeszytu („Dz.U. 1997 nr 78 poz. 483") jest uwzględniany; dla 21 aktów M.P.
+                                 z 1946 i 2000 r., które dzielą pozycję z innym aktem, podaj numer zeszytu (inaczej kod 2)
   tekst <sygnatura...> [--fragment "art. 299" | "§ 4" | "art. 25 § 2"] [--pdf ŚCIEŻKA]
                                  tekst aktu (text.html → czysty tekst; gdy API nie ma HTML — własny urzędowy
                                  PDF aktu przez `pdftotext -layout`, jeśli jest w PATH); --fragment wycina
@@ -29,7 +31,7 @@ import urllib.request, urllib.parse, urllib.error
 from html.parser import HTMLParser
 from html import unescape as _unescape
 
-__version__ = "2.7.0"  # trzymaj w zgodzie z plugin.json (sprawdza tools/validate.py)
+__version__ = "2.7.1"  # trzymaj w zgodzie z plugin.json (sprawdza tools/validate.py)
 BASE = "https://api.sejm.gov.pl/eli"
 CONTENT_HOSTS = ("api.sejm.gov.pl",)
 # Pamięć podręczna udanych GET-ów bez parametrów (metadane, odniesienia) w obrębie jednego
@@ -83,9 +85,11 @@ def _get(path, params=None, soft=False):
     """GET z jednym ponowieniem.
 
     Zwraca dane, w tym pustą odpowiedź jako VERIFIED_ABSENT. Przy soft=True:
-    HTTP 404 to zweryfikowany brak zasobu (None) — API ELI odpowiada 404 wyłącznie dla
-    nieistniejącego adresu (zapora daje 200 + "Request Rejected", przeciążenie 5xx);
-    każdy inny błąd żądania to osobny stan UNKNOWN (VerificationUnknown).
+    HTTP 404 to zweryfikowany brak zasobu (None) — API ELI odpowiada 404 dla nieistniejącego
+    adresu (zapora daje 200 + "Request Rejected", przeciążenie 5xx); każdy inny błąd żądania
+    to osobny stan UNKNOWN (VerificationUnknown). Wyjątek: podzasoby (/references, /text.html,
+    /text.pdf, /struct) pod adresem ISAP (/acts/WDU…) dają 404 także dla istniejącego aktu —
+    dlatego act_path zawsze zamienia adres ISAP na ścieżkę ELI przed pobraniem podzasobu.
     """
     url = BASE + path
     if params:
@@ -3954,32 +3958,166 @@ def _sprawdz_stan_obwieszczenia(txt, meta, wynik):
     return out
 
 
-def act_path(sig_parts):
-    """Zwraca ścieżkę bazową aktu, akceptując różne formy sygnatury."""
+# ELI aktu: zwykle DU/{rok}/{pozycja}. 21 aktów M.P. (1946: 19, 2000: 2) dzieli numer pozycji z aktem z innego
+# zeszytu i ma ELI z numerem zeszytu: MP/2000/0220469 = nr 22 poz. 469 (sprawdzone 2026-12 na wszystkich rocznikach
+# Dz.U. i M.P.; w Dz.U. takich kolizji nie ma)
+_ELI_AKTU = re.compile(r"^(DU|MP)/(\d{4})/(\d+)$")
+# numerowane zeszyty dzienników były do 2011 r.; od 2012 r. adres ISAP ma w miejscu numeru zeszytu „000"
+_ROK_BEZ_ZESZYTOW = 2012
+
+
+def _etykieta_eli(eli_id):
+    """ELI → etykieta aktu do komunikatów i podpowiedzi „Dalej: …" — act_path([etykieta]) wskazuje ten sam akt."""
+    pub, rok, nr_poz = eli_id.split("/")
+    if len(nr_poz) == 7:
+        return f"{pub} {rok} nr {int(nr_poz[:3])} poz. {int(nr_poz[3:])}"
+    return f"{pub} {rok} poz. {int(nr_poz)}"
+
+
+def _akt_z_adresu_isap(adres):
+    """Adres ISAP (WDU20240000018) → (ścieżka ELI, etykieta) albo None, gdy API nie zna adresu (404).
+
+    Pod adresem ISAP API zwraca tylko metadane — KAŻDY podzasób (/references, /text.html, /text.pdf, /struct)
+    daje tam 404, choć akt istnieje (2026-12). Dalej idzie więc ścieżka z pola ELI, a metadane trafiają do
+    pamięci podręcznej także pod nią, żeby `meta` nie pobierała ich drugi raz. Awaria albo odpowiedź bez
+    poprawnego ELI → VerificationUnknown."""
+    d = _get(f"/acts/{adres}", soft=True)
+    if d is None:
+        _CACHE.pop(f"{BASE}/acts/{adres}", None)
+        return None
+    eli_id = d.get("ELI") if isinstance(d, dict) else None
+    if not (isinstance(eli_id, str) and _ELI_AKTU.match(eli_id)):
+        raise VerificationUnknown(f"API nie podało ELI aktu o adresie ISAP {adres}")
+    path = "/acts/" + eli_id
+    _CACHE[BASE + path] = d
+    return path, _etykieta_eli(eli_id)
+
+
+def _niejednoznaczna_pozycja(pub, rok, poz, nr=None, adres=None):
+    """Kończy programem (kod 2): pozycja `poz` rocznika `rok` należy do kilku aktów z różnych zeszytów, a API
+    po samej pozycji po cichu zwraca jeden z nich. Kandydaci z listy rocznika (/acts/{pub}/{rok}); numer
+    zeszytu z pola `address` (adres ISAP) — `displayAddress` bywa z literówką."""
+    try:
+        d = _get(f"/acts/{pub}/{rok}", soft=True)
+    except VerificationUnknown:
+        d = None
+    items = d.get("items") if isinstance(d, dict) else None
+    kandydaci = [it for it in items if isinstance(it, dict) and str(it.get("pos")) == str(poz)] \
+        if isinstance(items, list) else []
+    if nr is not None:
+        linie = [f"BŁĄD: w API nie ma aktu {pub} {rok} nr {nr} poz. {poz}" + (f" (adres ISAP {adres})" if adres else "")
+                 + f", a sama pozycja {poz} rocznika {rok} jest niejednoznaczna — mają ją akty z różnych zeszytów. "
+                 "Podaj właściwy numer zeszytu (nr)."]
+    else:
+        linie = [f"BŁĄD: sygnatura {pub} {rok} poz. {poz} jest niejednoznaczna — w roczniku {rok} tę pozycję mają akty "
+                 "z różnych zeszytów, a API po samej pozycji zwraca tylko jeden z nich. Podaj numer zeszytu (nr)."]
+    if kandydaci:
+        linie.append(f"Kandydaci ({len(kandydaci)}):")
+        for it in sorted(kandydaci, key=lambda it: str(it.get("address") or "")):
+            adres_k = str(it.get("address") or "")
+            tytul = " ".join(str(it.get("title") or "").split())[:110]
+            m = re.match(r"^W(?:DU|MP)\d{4}(\d{3})\d{4}$", adres_k)
+            if m:
+                linie.append(f"  - nr {int(m.group(1))}: {tytul}")
+                linie.append(f"      sygnatura: \"{pub} {rok} nr {int(m.group(1))} poz. {poz}\"  albo adres ISAP: {adres_k}")
+            else:
+                linie.append(f"  - nr ?: {tytul}")
+                linie.append(f"      adres ISAP: {adres_k or '— (brak w API)'}")
+    else:
+        linie.append(f"Listy aktów rocznika {rok} nie udało się pobrać, więc nie podam kandydatów. Podaj numer zeszytu "
+                     f"z urzędowej sygnatury („Nr …, poz. …”): \"{pub} {rok} nr N poz. {poz}\".")
+    sys.exit("\n".join(linie))
+
+
+def act_path(sig_parts, strict=False):
+    """Zwraca (ścieżkę bazową aktu wg ELI, etykietę), akceptując różne formy sygnatury.
+
+    Adres ISAP (WDU20000941037), „nr N poz. M" i ELI z numerem zeszytu (MP/2000/0220469) rozwiązuje jednym
+    zapytaniem o metadane pod adresem ISAP — podzasoby działają tylko pod ścieżką ELI. Gdy numeru zeszytu nie
+    ma w API (literówka — także w danych API — albo „nr" przy roczniku od 2012 r.), idzie po samej pozycji
+    z UWAGĄ na stderr. Sama pozycja z rocznika przed 2012 r. — jedno zapytanie, czy nie należy do kilku aktów
+    z różnych zeszytów (wtedy kod 2 z listą kandydatów); od 2012 r. bez żadnego zapytania."""
     s = " ".join(sig_parts).strip()
     compact = re.sub(r"\s+", "", s)
-    # ISAP address, np. WDU20240000018 (W + DU/MP + 9–12 cyfr)
+    # adres ISAP: W + DU/MP + rok (4) + numer zeszytu (3) + pozycja (4), np. WDU20240000018
     m = re.match(r"^(W?)(DU|MP)(\d{11})$", compact, re.I)
     if m:
-        addr = "W" + m.group(2).upper() + m.group(3)
-        return f"/acts/{addr}", s
+        adres = "W" + m.group(2).upper() + m.group(3)
+        akt = _akt_z_adresu_isap(adres)
+        if akt is None:
+            sys.exit(f"BŁĄD: w API ELI nie ma aktu o adresie ISAP {adres} (HTTP 404). Adres ISAP to W + DU/MP + rok "
+                     "+ numer zeszytu (3 cyfry, od 2012 r. „000”) + pozycja (4 cyfry), np. WDU20000941037 = Dz.U. 2000 "
+                     "nr 94 poz. 1037 — sprawdź go albo podaj sygnaturę, np. 'Dz.U. 2000 nr 94 poz. 1037'.")
+        return akt
     pub = "DU"
     mp = re.search(r"\b(DU|MP)\b", s, re.I)
     if mp:
         pub = mp.group(1).upper()
     elif re.search(r"\bM\.?\s*P\.?\b", s):
         pub = "MP"
-    nums = re.findall(r"\d+", s)
-    year = next((n for n in nums if len(n) == 4 and n[:2] in ("19", "20")), None)
-    poz = re.search(r"poz\.?\s*(\d+)", s, re.I)
-    if poz:
-        pos = poz.group(1)
+    liczby = list(re.finditer(r"\d+", s))
+    rok_m = next((x for x in liczby if len(x.group()) == 4 and x.group()[:2] in ("19", "20")), None)
+    nr_m = re.search(r"\bnr\.?\s*(\d+)", s, re.I)
+    poz_m = re.search(r"poz\.?\s*(\d+)", s, re.I)
+    if poz_m:
+        pos = poz_m.group(1)
     else:
-        rest = [n for n in nums if n != year]
-        pos = rest[-1] if rest else None
-    if year and pos:
-        return f"/acts/{pub}/{year}/{int(pos)}", f"{pub} {year} poz. {int(pos)}"
-    sys.exit(f"Nie rozpoznano sygnatury: {s!r}. Przykłady: 'DU 2024 18', 'Dz.U. 2024 poz. 18', 'WDU20240000018'.")
+        # pozycja = ostatnia liczba poza rokiem (tylko jego PIERWSZYM wystąpieniem — „DU 2019 2019" to poz. 2019)
+        # i poza numerem zeszytu po „nr" („DU 1997 nr 78" nie ma pozycji)
+        pomin = ({rok_m.span()} if rok_m else set()) | ({nr_m.span(1)} if nr_m else set())
+        reszta = [x.group() for x in liczby if x.span() not in pomin]
+        pos = reszta[-1] if reszta else None
+    if not (rok_m and pos):
+        sys.exit(f"Nie rozpoznano sygnatury: {s!r}. Przykłady: 'DU 2024 18', 'Dz.U. 2024 poz. 18', "
+                 "'Dz.U. 1997 nr 78 poz. 483', 'WDU20240000018'.")
+    year, rok = rok_m.group(), int(rok_m.group())
+    nr, poz = (int(nr_m.group(1)) if nr_m else None), int(pos)
+    if nr is None and rok < _ROK_BEZ_ZESZYTOW and len(pos) in (6, 7):
+        # ELI z numerem zeszytu (MP/2000/0220469 — tak wypisuje je `meta`): NNNPPPP = nr + pozycja
+        nr, poz = poz // 10000, poz % 10000
+    path, etykieta = f"/acts/{pub}/{year}/{poz}", f"{pub} {year} poz. {poz}"
+    adres = None
+    if nr is not None:
+        if nr <= 999 and poz <= 9999:
+            adres = f"W{pub}{year}{nr:03d}{poz:04d}"
+            akt = _akt_z_adresu_isap(adres)
+            if akt:
+                return akt
+    elif rok >= _ROK_BEZ_ZESZYTOW:
+        return path, etykieta   # od 2012 r. bez zeszytów — pozycja wskazuje jeden akt
+    # sama pozycja albo numer zeszytu nietrafiony: przed 2012 r. ta sama pozycja bywa w kilku zeszytach, a API
+    # po samej pozycji zwraca po cichu jeden z aktów (M.P. 2000 poz. 469: nr 22 i nr 23; M.P. 1946 poz. 90: trzy)
+    try:
+        d = _get(path, soft=True)
+        if d is not None and not isinstance(d, dict):
+            raise VerificationUnknown("nieoczekiwana odpowiedź API zamiast metadanych aktu")
+    except VerificationUnknown as e:
+        _CACHE.pop(BASE + path, None)
+        d, blad = {}, e
+    else:
+        blad = None
+    if d is None:
+        # 404: nie zostawiaj None w pamięci — komenda sama pobierze adres i zgłosi błąd jak dotąd
+        _CACHE.pop(BASE + path, None)
+        return path, etykieta
+    if blad is not None and rok < _ROK_BEZ_ZESZYTOW:
+        if strict:
+            sys.exit(f"BŁĄD (strict): nie udało się sprawdzić, czy {etykieta} wskazuje jeden akt ({blad}) — przed "
+                     "2012 r. ta sama pozycja bywa w kilku zeszytach. Spróbuj ponownie albo podaj numer zeszytu: "
+                     f"\"{pub} {year} nr N poz. {poz}\".")
+        print(f"UWAGA: nie udało się sprawdzić, czy {etykieta} wskazuje jeden akt ({blad}) — przed 2012 r. ta sama "
+              "pozycja bywa w kilku zeszytach; porównaj tytuł albo podaj numer zeszytu: "
+              f"\"{pub} {year} nr N poz. {poz}\".", file=sys.stderr)
+    m7 = re.match(rf"^{pub}/{year}/\d{{3}}(\d{{4}})$", str(d.get("ELI") or ""))
+    if m7 and int(m7.group(1)) == poz:
+        _niejednoznaczna_pozycja(pub, year, poz, nr, adres)
+    if nr is not None:
+        adres_aktu = str(d.get("address") or "")
+        print(f"UWAGA: w API nie ma aktu {pub} {year} nr {nr} poz. {poz}" + (f" (adres ISAP {adres})" if adres else "")
+              + f" — pokazuję akt z pozycji {poz} rocznika {year}"
+              + (f" (adres ISAP {adres_aktu})" if adres_aktu else "")
+              + ". Sprawdź numer zeszytu w sygnaturze i porównaj tytuł.", file=sys.stderr)
+    return path, etykieta
 
 
 def _sprawdz_haslo(haslo):
@@ -4091,7 +4229,7 @@ def cmd_szukaj(a):
 
 
 def cmd_meta(a):
-    path, label = act_path(a.sygnatura)
+    path, label = act_path(a.sygnatura, getattr(a, "strict", False))
     d = _get(path)
     d = _expect_dict(d, "metadane aktu")
     if a.json:
@@ -4587,7 +4725,7 @@ def cmd_tekst(a):
     # zapis w trybie „xb" domyka wyścig, gdy plik powstanie w trakcie pobierania.
     if a.pdf and os.path.lexists(a.pdf):
         sys.exit(_odmowa_nadpisania(a.pdf))
-    path, label = act_path(a.sygnatura)
+    path, label = act_path(a.sygnatura, strict)
     # odniesienia służą tylko ostrzeżeniom o aktualności — ich awaria nie może odebrać
     # użytkownikowi samego tekstu; zamiast tego tekst dostaje GŁOŚNE ostrzeżenie
     try:
@@ -4911,7 +5049,7 @@ def _ostrzezenie_starszego_tj(path, label, refs, meta, act, pominiete, pdf_blad)
 
 
 def cmd_struktura(a):
-    path, label = act_path(a.sygnatura)
+    path, label = act_path(a.sygnatura, getattr(a, "strict", False))
     # /struct istnieje głównie dla t.j. i starszych aktów — 404 to zweryfikowany brak, nie awaria
     d = _get(path + "/struct", soft=True)
     nodes = d if isinstance(d, list) else [d] if isinstance(d, dict) else None
@@ -4961,7 +5099,7 @@ def cmd_struktura(a):
 
 
 def cmd_odniesienia(a):
-    path, label = act_path(a.sygnatura)
+    path, label = act_path(a.sygnatura, getattr(a, "strict", False))
     d = _get(path + "/references")
     d = _expect_dict(d, "odniesienia aktu")
     if a.json:
@@ -4982,7 +5120,7 @@ def cmd_odniesienia(a):
 
 
 def cmd_tj(a):
-    path, label = act_path(a.sygnatura)
+    path, label = act_path(a.sygnatura, getattr(a, "strict", False))
     d = _get(path + "/references")
     d = _expect_dict(d, "odniesienia aktu")
     # akt bazowy: kategoria 'Inf. o tekście jednolitym' listuje obwieszczenia z t.j.

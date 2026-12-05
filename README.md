@@ -329,9 +329,9 @@ Każdy tag `v*` publikuje po jednym zipie na plugin w GitHub Releases
 dla każdego z dziewięciu pluginów):
 
 ```bash
-claude --plugin-dir ./prawo-pl-saos-v2.7.0.zip
+claude --plugin-dir ./prawo-pl-saos-v2.7.1.zip
 # albo zdalnie, bez pobierania:
-claude --plugin-url https://github.com/jamarpl21/prawo-pl-eli/releases/download/v2.7.0/prawo-pl-saos-v2.7.0.zip
+claude --plugin-url https://github.com/jamarpl21/prawo-pl-eli/releases/download/v2.7.1/prawo-pl-saos-v2.7.1.zip
 ```
 
 ## Użycie jako samodzielne CLI (bez żadnego LLM-a)
@@ -413,7 +413,9 @@ dacie stanu prawnego). Gdy API nie ma HTML aktu (świeży t.j. k.c., Konstytucja
 PDF przez `pdftotext` — przypisy z dołu strony trafiają do linii `[przypis N)]`.
 
 Każda komenda przyjmuje `--json` i `--strict` (wyżej). Sygnaturę można podać w wielu formach:
-`DU 2000 1037`, `DU/2024/18`, `"Dz.U. 2024 poz. 18"`, `WDU20240000018`, albo `DU/2000/1037` (ELI).
+`DU 2000 1037`, `DU/2024/18`, `"Dz.U. 2024 poz. 18"`, `"Dz.U. 1997 nr 78 poz. 483"`, `WDU20240000018`, albo
+`DU/2000/1037` (ELI). Numer zeszytu („nr”) jest uwzględniany; dla 21 aktów M.P. z 1946 i 2000 r., które dzielą
+pozycję z innym aktem, narzędzie zażąda numeru zeszytu.
 
 ### edzienniki.py (prawo miejscowe — dzienniki wojewódzkie)
 
@@ -603,7 +605,7 @@ docs/                                    # raport audytu merytorycznego, lista z
 
 ## Wersjonowanie
 
-Wszystkie pluginy są wersjonowane **razem (lockstep)** — jedna wersja (obecnie **2.7.0**) zadeklarowana
+Wszystkie pluginy są wersjonowane **razem (lockstep)** — jedna wersja (obecnie **2.7.1**) zadeklarowana
 we wszystkich miejscach, identyczna; `tools/validate.py` wymusza to w CI:
 
 - `plugins/<plugin>/.claude-plugin/plugin.json` i `.codex-plugin/plugin.json` (pole `version`) — wszystkie pluginy,

@@ -143,6 +143,13 @@ class TestRefid(unittest.TestCase):
         with self.assertRaises(SystemExit):
             uodo._refid("DKN")
 
+    def test_numer_sprawy_rowny_rokowi_zostaje(self):
+        # rok = OSTATNI 4-cyfrowy człon; pomijany jest tylko on — dotąd znikał każdy człon równy rokowi
+        # (DKN.5130.2025.2025 → …:2025:dkn_5130, bez numeru sprawy)
+        self.assertEqual(uodo._refid("DKN.5130.2025.2025"), "urn:ndoc:gov:pl:uodo:2025:dkn_5130_2025")
+        self.assertEqual(uodo._refid("DKN.5131.9.2025"), "urn:ndoc:gov:pl:uodo:2025:dkn_5131_9")
+        self.assertEqual(uodo._refid("DKN.5130.2024.2020"), "urn:ndoc:gov:pl:uodo:2020:dkn_5130_2024")
+
     def test_sygnatura_sadowa_to_urn_rekordu_powiazanego(self):
         # D6: 'decyzja "III OSK 377/23"' nie może kończyć się 'Nie umiem zbudować URN'
         self.assertEqual(uodo._refid("III OSK 377/23"), "urn:ndoc:court:pl:sa:2023:iii_osk_377")

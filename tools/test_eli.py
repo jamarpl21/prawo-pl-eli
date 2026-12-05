@@ -21,18 +21,19 @@ _spec.loader.exec_module(eli)
 
 class TestActPath(unittest.TestCase):
     def test_signature_forms(self):
+        # od 2012 r. bez zapytań do API; adres ISAP, „nr N poz. M" i roczniki sprzed 2012 r. pytają API —
+        # te formy sprawdza TestSygnaturyZeszytyIsap202612 (dotąd adres ISAP dawał ścieżkę /acts/WDU…,
+        # pod którą każdy podzasób kończył się 404)
         cases = [
             (["DU", "2024", "18"], "/acts/DU/2024/18"),
             (["DU/2024/18"], "/acts/DU/2024/18"),
             (["Dz.U. 2024 poz. 18"], "/acts/DU/2024/18"),
-            (["Dz.U. 1997 nr 78 poz. 483"], "/acts/DU/1997/483"),
-            (["WDU20240000018"], "/acts/WDU20240000018"),
-            (["wdu20240000018"], "/acts/WDU20240000018"),
             (["MP", "2023", "1"], "/acts/MP/2023/1"),
             (["M.P. 2023 poz. 1"], "/acts/MP/2023/1"),
         ]
-        for sig, want in cases:
-            self.assertEqual(eli.act_path(sig)[0], want, f"sygnatura: {sig}")
+        with mock.patch.object(eli, "_get", side_effect=AssertionError("zapytanie do API")):
+            for sig, want in cases:
+                self.assertEqual(eli.act_path(sig)[0], want, f"sygnatura: {sig}")
 
     def test_invalid_signature_exits(self):
         with self.assertRaises(SystemExit):
@@ -2910,9 +2911,289 @@ class TestKodyWyjscia(unittest.TestCase):
         self.assertIn("nie zwraca też jego metadanych", err)
 
     def test_adres_isap_tylko_11_cyfr(self):
-        # „DU 2026 99999" to nie adres ISAP (WDU202699999) — dotąd tak go czytano
-        self.assertEqual(eli.act_path(["DU", "2026", "99999"])[0], "/acts/DU/2026/99999")
-        self.assertEqual(eli.act_path(["WDU20240000018"])[0], "/acts/WDU20240000018")
+        # „DU 2026 99999" to nie adres ISAP (WDU202699999) — dotąd tak go czytano; bez zapytania do API
+        with mock.patch.object(eli, "_get", side_effect=AssertionError("zapytanie do API")):
+            self.assertEqual(eli.act_path(["DU", "2026", "99999"])[0], "/acts/DU/2026/99999")
+        # adres ISAP (11 cyfr) idzie na ścieżkę z pola ELI, nie /acts/WDU… (tam podzasoby dają 404)
+        with mock.patch.dict(eli._CACHE, clear=True), \
+                mock.patch.object(eli, "_get", side_effect=_api({"/acts/WDU20240000018": META_DU_2024_18})):
+            self.assertEqual(eli.act_path(["WDU20240000018"])[0], "/acts/DU/2024/18")
+
+
+# ---------------------------------------------------------------------------------------------
+# 2026-12: pozycja równa rokowi, adres ISAP → ELI, numer zeszytu („nr") i pozycje wspólne dla kilku aktów
+# ---------------------------------------------------------------------------------------------
+def _api(odpowiedzi, wywolania=None):
+    """Udawane _get: ścieżka → odpowiedź (wyjątek jest rzucany). Ścieżki spoza słownika to 404 jak w API:
+    soft → None, bez soft → kod 2. `wywolania` dostaje (ścieżka, soft) każdego zapytania."""
+    def get(path, params=None, soft=False):
+        if wywolania is not None:
+            wywolania.append((path, soft))
+        if path not in odpowiedzi:
+            if soft:
+                return None
+            sys.exit(f"BŁĄD HTTP 404: {eli.BASE}{path}")
+        odp = odpowiedzi[path]
+        if isinstance(odp, BaseException):
+            raise odp
+        return odp
+    return get
+
+
+META_DU_2024_18 = {"ELI": "DU/2024/18", "address": "WDU20240000018", "displayAddress": "Dz.U. 2024 poz. 18",
+                   "title": "Ustawa z dnia 1 grudnia 2023 r. o czymś", "type": "Ustawa", "status": "obowiązujący"}
+META_DU_1997_483 = {"ELI": "DU/1997/483", "address": "WDU19970780483", "displayAddress": "Dz.U. 1997 nr 78 poz. 483",
+                    "title": "Konstytucja Rzeczypospolitej Polskiej", "type": "Konstytucja", "status": "obowiązujący"}
+# M.P. 2000 poz. 469 to dwa akty (nr 22 i nr 23); API po samej pozycji zwraca po cichu ten z nr 23
+MP_2000_NR_22 = {"ELI": "MP/2000/0220469", "address": "WMP20000220469", "displayAddress": "M.P. 2000 nr 22 poz. 469",
+                 "pos": 469, "year": 2000, "type": "Komunikat", "status": "akt jednorazowy",
+                 "title": "Komunikat Prezesa Głównego Urzędu Statystycznego z dnia 17 lipca 2000 r. w sprawie wskaźnika "
+                          "cen towarów i usług konsumpcyjnych ogółem w I półroczu 2000 r."}
+MP_2000_NR_23 = {"ELI": "MP/2000/0230469", "address": "WMP20000230469", "displayAddress": "M.P. 2000 nr 23 poz. 469",
+                 "pos": 469, "year": 2000, "type": "Uchwała", "status": "akt jednorazowy",
+                 "title": "Uchwała Sejmu Rzeczypospolitej Polskiej z dnia 20 lipca 2000 r. w sprawie przyjęcia sprawozdania "
+                          "z wykonania budżetu państwa za okres od dnia 1 stycznia do dnia 31 grudnia 1999 r."}
+MP_2000_470 = {"ELI": "MP/2000/470", "address": "WMP20000230470", "displayAddress": "M.P. 2000 nr 23 poz. 470",
+               "pos": 470, "year": 2000, "title": "Uchwała Sejmu w innej sprawie"}
+API_MP_2000 = {
+    "/acts/WMP20000220469": MP_2000_NR_22,
+    "/acts/WMP20000230469": MP_2000_NR_23,
+    "/acts/MP/2000/469": MP_2000_NR_23,
+    "/acts/MP/2000/220469": MP_2000_NR_22,
+    "/acts/MP/2000": {"count": 3, "totalCount": 3, "offset": 0, "items": [MP_2000_NR_23, MP_2000_NR_22, MP_2000_470]},
+}
+# Dz.U. 1923 poz. 728: adres ISAP ma nr 92, a displayAddress — literówkę „nr 23"
+META_DU_1923_728 = {"ELI": "DU/1923/728", "address": "WDU19230920728", "displayAddress": "Dz.U. 1923 nr 23 poz. 728",
+                    "title": "Rozporządzenie z 1923 r.", "type": "Rozporządzenie", "status": "nieobowiązujący"}
+_PODZASOB_ISAP = re.compile(r"^/acts/W(?:DU|MP)\d{11}/")
+
+
+class TestSygnaturyZeszytyIsap202612(unittest.TestCase):
+    """act_path (2026-12, sprawdzone na API ELI na wszystkich rocznikach Dz.U. i M.P.): pozycja równa rokowi
+    była odrzucana; adres ISAP dawał ścieżkę /acts/WDU…, pod którą każdy podzasób kończy się 404; numer
+    zeszytu („nr") był pomijany, a pozycja wspólna dla kilku aktów (M.P. 1946, 2000) — po cichu jednym z nich."""
+
+    def setUp(self):
+        patch = mock.patch.dict(eli._CACHE, clear=True)
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def _act_path(self, sig, odpowiedzi, **kw):
+        wywolania = []
+        with mock.patch.object(eli, "_get", side_effect=_api(odpowiedzi, wywolania)):
+            wynik = eli.act_path(sig, **kw)
+        return wynik, wywolania
+
+    # --- pozycja równa rokowi ---
+    def test_pozycja_rowna_rokowi(self):
+        with mock.patch.object(eli, "_get", side_effect=AssertionError("zapytanie do API")):
+            self.assertEqual(eli.act_path(["DU", "2019", "2019"]), ("/acts/DU/2019/2019", "DU 2019 poz. 2019"))
+            self.assertEqual(eli.act_path(["DU/2019/2019"]), ("/acts/DU/2019/2019", "DU 2019 poz. 2019"))
+            self.assertEqual(eli.act_path(["MP", "2020", "2020"]), ("/acts/MP/2020/2020", "MP 2020 poz. 2020"))
+            self.assertEqual(eli.act_path(["Dz.U. 2019 poz. 2019"])[0], "/acts/DU/2019/2019")
+            for zla in (["DU", "2019"], ["DU/2019"], ["DU", "1997", "nr", "78"], ["Dz.U. 1997 Nr 78"]):
+                with self.assertRaisesRegex(SystemExit, "Nie rozpoznano sygnatury"):
+                    eli.act_path(zla)
+
+    def test_od_2012_bez_nr_bez_zapytan(self):
+        # od 2012 r. nie ma numerowanych zeszytów — pozycja jest jednoznaczna; liczba 6–7-cyfrowa to zwykła pozycja
+        with mock.patch.object(eli, "_get", side_effect=AssertionError("zapytanie do API")):
+            for sig, want in ((["DU", "2024", "18"], "/acts/DU/2024/18"), (["MP/2012/1"], "/acts/MP/2012/1"),
+                              (["DU", "2026", "99999"], "/acts/DU/2026/99999"),
+                              (["DU", "2026", "123456"], "/acts/DU/2026/123456")):
+                self.assertEqual(eli.act_path(sig)[0], want, sig)
+
+    # --- adres ISAP ---
+    def test_adres_isap_na_sciezke_eli(self):
+        for sig in (["WDU20240000018"], ["wdu20240000018"], ["DU20240000018"], ["WDU 2024 000 0018"]):
+            wynik, wywolania = self._act_path(sig, {"/acts/WDU20240000018": META_DU_2024_18})
+            self.assertEqual(wynik, ("/acts/DU/2024/18", "DU 2024 poz. 18"), sig)
+            self.assertEqual(wywolania, [("/acts/WDU20240000018", True)], sig)
+        wynik, _ = self._act_path(["WMP20000220469"], API_MP_2000)
+        self.assertEqual(wynik, ("/acts/MP/2000/0220469", "MP 2000 nr 22 poz. 469"))
+
+    def test_adres_isap_metadane_w_pamieci_pod_adresem_kanonicznym(self):
+        pobrane = []
+
+        def pobierz(url, soft):
+            pobrane.append(url)
+            return dict(META_DU_2024_18) if url == eli.BASE + "/acts/WDU20240000018" else None
+        with mock.patch.object(eli, "_pobierz", side_effect=pobierz):
+            path, _ = eli.act_path(["WDU20240000018"])
+            self.assertEqual(path, "/acts/DU/2024/18")
+            self.assertEqual(eli._CACHE[eli.BASE + path]["ELI"], "DU/2024/18")
+            self.assertEqual(eli._get(path)["ELI"], "DU/2024/18")   # `meta` nie pobiera metadanych drugi raz
+        self.assertEqual(pobrane, [eli.BASE + "/acts/WDU20240000018"])
+
+    def test_adres_isap_404_to_kod_2(self):
+        wywolania = []
+        kod, out, err = _kod(["meta", "WDU99990000001"], _api({}, wywolania))
+        self.assertEqual(kod, 2)
+        self.assertIn("nie ma aktu o adresie ISAP WDU99990000001", err)
+        self.assertEqual(out, "")
+        self.assertEqual(wywolania, [("/acts/WDU99990000001", True)])
+
+    def test_adres_isap_bez_eli_albo_awaria_to_kod_2(self):
+        for odp in ({"title": "bez ELI"}, {"ELI": "WDU20240000018"}, "<html>", eli.VerificationUnknown("HTTP 503")):
+            kod, out, err = _kod(["meta", "WDU20240000018"], _api({"/acts/WDU20240000018": odp}))
+            self.assertEqual(kod, 2, odp)
+            self.assertIn("nie udało się zweryfikować", err)
+            self.assertEqual(out, "")
+
+    def test_komendy_z_adresem_isap_nie_pytaja_o_podzasoby_pod_adresem_isap(self):
+        odpowiedzi = {"/acts/WDU20240000018": META_DU_2024_18, "/acts/DU/2024/18": META_DU_2024_18,
+                      "/acts/DU/2024/18/references": {},
+                      "/acts/DU/2024/18/struct": [{"id": "art_1", "type": "art", "title": "Art. 1."}],
+                      "/acts/DU/2024/18/text.html": "<p>Art. 1. Ustawa reguluje.</p>"}
+        for argv in (["meta", "WDU20240000018"], ["struktura", "WDU20240000018"], ["tj", "WDU20240000018"],
+                     ["odniesienia", "WDU20240000018"], ["tekst", "WDU20240000018", "--fragment", "art. 1"]):
+            wywolania = []
+            kod, out, err = _kod(argv, _api(odpowiedzi, wywolania))
+            self.assertEqual(kod, 0, (argv, err))
+            self.assertEqual([p for p, _ in wywolania if _PODZASOB_ISAP.match(p)], [], argv)
+            self.assertIn(("/acts/WDU20240000018", True), wywolania)
+            if argv[0] in ("meta", "tj", "odniesienia", "tekst"):
+                self.assertIn("/acts/DU/2024/18/references", [p for p, _ in wywolania], argv)
+        kod, out, _ = _kod(["meta", "WDU20240000018"], _api(odpowiedzi))
+        self.assertIn("Akt: DU 2024 poz. 18", out)
+        self.assertNotIn("WDU20240000018/text.html", out)
+        self.assertIn(f"{eli.BASE}/acts/DU/2024/18/text.html", out)
+
+    # --- numer zeszytu („nr") ---
+    def test_nr_trafiony_akt_zwykly(self):
+        for sig in (["Dz.U. 1997 nr 78 poz. 483"], ["Dz. U. z 1997 r. Nr 78, poz. 483"], ["DU", "1997", "nr", "78", "483"]):
+            wynik, wywolania = self._act_path(sig, {"/acts/WDU19970780483": META_DU_1997_483})
+            self.assertEqual(wynik, ("/acts/DU/1997/483", "DU 1997 poz. 483"), sig)
+            self.assertEqual(wywolania, [("/acts/WDU19970780483", True)], sig)
+
+    def test_nr_trafiony_akt_z_kolizja(self):
+        wynik, wywolania = self._act_path(["M.P. 2000 nr 22 poz. 469"], API_MP_2000)
+        self.assertEqual(wynik, ("/acts/MP/2000/0220469", "MP 2000 nr 22 poz. 469"))
+        self.assertEqual(wywolania, [("/acts/WMP20000220469", True)])
+        wynik, _ = self._act_path(["M.P. 2000 nr 23 poz. 469"], API_MP_2000)
+        self.assertEqual(wynik, ("/acts/MP/2000/0230469", "MP 2000 nr 23 poz. 469"))
+        kod, out, err = _kod(["meta", "M.P. 2000 nr 22 poz. 469"],
+                             _api(dict(API_MP_2000, **{"/acts/MP/2000/0220469": MP_2000_NR_22,
+                                                       "/acts/MP/2000/0220469/references": {}})))
+        self.assertEqual(kod, 0, err)
+        self.assertIn("Komunikat Prezesa Głównego Urzędu Statystycznego", out)
+        self.assertNotIn("Uchwała Sejmu", out)
+
+    def test_pozycja_siedmiocyfrowa_to_nr_i_pozycja(self):
+        # tak `meta` wypisuje ELI aktu z kolizją: MP/2000/0220469 = nr 22 poz. 469
+        for sig in (["MP/2000/0220469"], ["MP", "2000", "0220469"], ["MP 2000 220469"]):
+            wynik, wywolania = self._act_path(sig, API_MP_2000)
+            self.assertEqual(wynik, ("/acts/MP/2000/0220469", "MP 2000 nr 22 poz. 469"), sig)
+            self.assertEqual(wywolania, [("/acts/WMP20000220469", True)], sig)
+
+    def test_etykieta_wskazuje_ten_sam_akt(self):
+        # etykieta trafia do podpowiedzi „Dalej: tekst {etykieta} …" — musi wrócić do tego samego aktu
+        odpowiedzi = dict(API_MP_2000, **{"/acts/WDU19970780483": META_DU_1997_483, "/acts/DU/1997/483": META_DU_1997_483,
+                                          "/acts/WDU20240000018": META_DU_2024_18})
+        for sig in (["M.P. 2000 nr 22 poz. 469"], ["WMP20000230469"], ["MP/2000/0220469"],
+                    ["Dz.U. 1997 nr 78 poz. 483"], ["DU", "1997", "483"], ["WDU20240000018"], ["DU", "2019", "2019"]):
+            path, etykieta = self._act_path(sig, odpowiedzi)[0]
+            self.assertEqual(self._act_path([etykieta], odpowiedzi)[0], (path, etykieta), (sig, etykieta))
+
+    def test_nr_nietrafiony_pozycja_jednoznaczna_to_uwaga_i_kod_0(self):
+        odpowiedzi = {"/acts/DU/1923/728": META_DU_1923_728, "/acts/DU/1923/728/references": {}}
+        wywolania = []
+        kod, out, err = _kod(["meta", "Dz.U. 1923 nr 23 poz. 728"], _api(odpowiedzi, wywolania))
+        self.assertEqual(kod, 0, err)
+        self.assertIn("UWAGA: w API nie ma aktu DU 1923 nr 23 poz. 728 (adres ISAP WDU19230230728)", err)
+        self.assertIn("pokazuję akt z pozycji 728 rocznika 1923 (adres ISAP WDU19230920728)", err)
+        self.assertIn("Akt: DU 1923 poz. 728", out)
+        self.assertEqual(wywolania[:2], [("/acts/WDU19230230728", True), ("/acts/DU/1923/728", True)])
+        # z --strict też nie blokuje — akt z tej pozycji jest jeden
+        kod, _, err = _kod(["--strict", "meta", "Dz.U. 1923 nr 23 poz. 728"], _api(odpowiedzi))
+        self.assertEqual(kod, 0, err)
+        # „nr" przy roczniku od 2012 r.: adresu ISAP z tym numerem nie ma — akt z pozycji z UWAGĄ
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            (path, _), wywolania = self._act_path(["Dz.U. 2024 nr 5 poz. 18"], {"/acts/DU/2024/18": META_DU_2024_18})
+        self.assertEqual(path, "/acts/DU/2024/18")
+        self.assertEqual(wywolania, [("/acts/WDU20240050018", True), ("/acts/DU/2024/18", True)])
+        self.assertIn("UWAGA: w API nie ma aktu DU 2024 nr 5 poz. 18", err.getvalue())
+
+    def test_kolizja_bez_nr_to_kod_2_z_kandydatami(self):
+        for argv in (["meta", "M.P. 2000 poz. 469"], ["tekst", "MP", "2000", "469"], ["tj", "MP/2000/469"]):
+            kod, out, err = _kod(argv, _api(API_MP_2000))
+            self.assertEqual(kod, 2, argv)
+            self.assertEqual(out, "")
+            self.assertIn("MP 2000 poz. 469 jest niejednoznaczna", err)
+            self.assertIn("Kandydaci (2)", err)
+            self.assertIn("nr 22: Komunikat Prezesa Głównego Urzędu Statystycznego", err)
+            self.assertIn("nr 23: Uchwała Sejmu Rzeczypospolitej Polskiej", err)
+            self.assertIn('sygnatura: "MP 2000 nr 22 poz. 469"  albo adres ISAP: WMP20000220469', err)
+            self.assertIn('sygnatura: "MP 2000 nr 23 poz. 469"  albo adres ISAP: WMP20000230469', err)
+            self.assertNotIn("w innej sprawie", err)
+
+    def test_kolizja_gdy_lista_rocznika_niedostepna(self):
+        for lista in (eli.VerificationUnknown("HTTP 503"), None, "<html>"):
+            odpowiedzi = dict(API_MP_2000)
+            if lista is None:
+                del odpowiedzi["/acts/MP/2000"]
+            else:
+                odpowiedzi["/acts/MP/2000"] = lista
+            kod, out, err = _kod(["meta", "MP", "2000", "469"], _api(odpowiedzi))
+            self.assertEqual(kod, 2, lista)
+            self.assertIn("jest niejednoznaczna", err)
+            self.assertIn("nie udało się pobrać", err)
+            self.assertIn('"MP 2000 nr N poz. 469"', err)
+            self.assertNotIn("Kandydaci", err)
+
+    def test_nr_nietrafiony_przy_kolizji_to_kod_2(self):
+        kod, out, err = _kod(["meta", "M.P. 2000 nr 99 poz. 469"], _api(API_MP_2000))
+        self.assertEqual(kod, 2)
+        self.assertIn("w API nie ma aktu MP 2000 nr 99 poz. 469 (adres ISAP WMP20000990469)", err)
+        self.assertIn("Kandydaci (2)", err)
+        self.assertIn('"MP 2000 nr 22 poz. 469"', err)
+
+    def test_404_pozycji_nie_zostaje_w_pamieci(self):
+        # None z kontroli jednoznaczności nie może zostać w _CACHE — inaczej `_get(path)` bez soft dostałby None
+        # zamiast dotychczasowego błędu HTTP 404
+        def pobierz(url, soft):
+            if soft:
+                return None
+            sys.exit(f"BŁĄD HTTP 404: {url}")
+        with mock.patch.object(eli, "_pobierz", side_effect=pobierz):
+            path, _ = eli.act_path(["DU", "1997", "9999"])
+            self.assertEqual(path, "/acts/DU/1997/9999")
+            self.assertNotIn(eli.BASE + path, eli._CACHE)
+            with self.assertRaisesRegex(SystemExit, "BŁĄD HTTP 404"):
+                eli._get(path)
+
+    def test_awaria_kontroli_jednoznacznosci_uwaga_a_strict_blokuje(self):
+        # awaria tylko kontroli (soft) — samo pobranie metadanych przez `meta` działa
+        def get(path, params=None, soft=False):
+            if path == "/acts/MP/2000/470" and soft:
+                raise eli.VerificationUnknown("HTTP 503")
+            return {"/acts/MP/2000/470": MP_2000_470, "/acts/MP/2000/470/references": {}}[path]
+        kod, out, err = _kod(["meta", "MP", "2000", "470"], get)
+        self.assertEqual(kod, 0, err)
+        self.assertIn("UWAGA: nie udało się sprawdzić, czy MP 2000 poz. 470 wskazuje jeden akt (HTTP 503)", err)
+        self.assertIn("Akt: MP 2000 poz. 470", out)
+        kod, out, err = _kod(["--strict", "meta", "MP", "2000", "470"], get)
+        self.assertEqual(kod, 2)
+        self.assertIn("BŁĄD (strict): nie udało się sprawdzić, czy MP 2000 poz. 470 wskazuje jeden akt", err)
+        self.assertEqual(out, "")
+        # nieoczekiwana odpowiedź (nie metadane) to też niesprawdzona jednoznaczność
+        with mock.patch.object(eli, "_get", side_effect=_api({"/acts/MP/2000/470": "<html>"})):
+            with self.assertRaisesRegex(SystemExit, "BŁĄD \\(strict\\)"):
+                eli.act_path(["MP", "2000", "470"], strict=True)
+            err = io.StringIO()
+            with contextlib.redirect_stderr(err):
+                self.assertEqual(eli.act_path(["MP", "2000", "470"])[0], "/acts/MP/2000/470")
+            self.assertIn("UWAGA: nie udało się sprawdzić", err.getvalue())
+        self.assertNotIn(eli.BASE + "/acts/MP/2000/470", eli._CACHE)
+
+    def test_pozycja_jednoznaczna_przed_2012_jedno_zapytanie_bez_uwag(self):
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            wynik, wywolania = self._act_path(["DU", "1997", "483"], {"/acts/DU/1997/483": META_DU_1997_483})
+        self.assertEqual(wynik, ("/acts/DU/1997/483", "DU 1997 poz. 483"))
+        self.assertEqual(wywolania, [("/acts/DU/1997/483", True)])
+        self.assertEqual(err.getvalue(), "")
 
 
 class TestSzukajFiltrHasloAktBazowy(unittest.TestCase):

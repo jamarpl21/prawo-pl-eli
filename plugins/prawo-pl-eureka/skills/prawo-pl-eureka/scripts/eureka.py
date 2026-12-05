@@ -34,7 +34,7 @@ nieznane ID/sygnatura, blokada --strict, pusta dalsza strona, nieprzewidziany b≈
 import sys, json, re, time, argparse, urllib.request, urllib.parse, urllib.error
 from html.parser import HTMLParser
 
-__version__ = "2.7.0"  # trzymaj w zgodzie z plugin.json (sprawdza tools/validate.py)
+__version__ = "2.7.1"  # trzymaj w zgodzie z plugin.json (sprawdza tools/validate.py)
 HOST = "eureka.mf.gov.pl"
 BASE = f"https://{HOST}/api/public/v1"
 PODGLAD = f"https://{HOST}/informacje/podglad/"

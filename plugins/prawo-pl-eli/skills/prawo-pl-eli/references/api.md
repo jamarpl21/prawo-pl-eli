@@ -10,7 +10,7 @@ Wszystko **GET** (read-only). `{publisher}` = `DU` (Dziennik Ustaw) lub `MP` (Mo
 | `/` | informacje o API |
 | `/acts` | lista wydawców (DU, MP) |
 | `/acts/search` | wyszukiwarka aktów (parametry niżej) |
-| `/acts/{address}` | metadane po adresie ISAP, np. `/acts/WDU20240000018` |
+| `/acts/{address}` | metadane po adresie ISAP, np. `/acts/WDU20240000018` — **tylko metadane**: każdy podzasób (`/references`, `/text.html`, `/text.pdf`, `/struct`) pod adresem ISAP daje 404, choć akt istnieje; podzasoby wymagają ścieżki ELI (pole `ELI`, np. `/acts/DU/2024/18/references`) |
 | `/acts/{publisher}` | lista roczników |
 | `/acts/{publisher}/{year}` | lista aktów w roku |
 | `/acts/{publisher}/{year}/{position}` | **metadane aktu** (JSON) |

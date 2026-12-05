@@ -2,6 +2,59 @@
 
 ## Niewydane
 
+## 2.7.1 — 2026-12-05
+
+### ELI — sygnatury aktów (zgłoszenie #24)
+
+Błędy zgłosił TomMajo (#24); przy ich sprawdzaniu wyszły dwa dalsze, opisane niżej.
+
+- Sygnatura, w której numer pozycji jest równy rokowi, jest rozpoznawana: `tj DU 2019 2019` i `tj DU/2019/2019`
+  (Prawo zamówień publicznych) dawały „Nie rozpoznano sygnatury”, działała tylko forma z „poz.”. Dotyczyło
+  13 aktów Dz.U. z lat 2002–2005 i 2015–2023, m.in. tekstu jednolitego Dz.U. 2021 poz. 2021. Samo `DU 2019`
+  jest nadal odrzucane.
+- Adres ISAP (`WDU20190002019`) działa we wszystkich komendach. API przyjmuje go tylko przy metadanych aktu,
+  a tekst, odniesienia i struktura pod tym adresem dają 404, choć akt istnieje. Dotąd:
+  - `tj`, `odniesienia` i `tekst` kończyły się „BŁĄD HTTP 404”;
+  - `meta` kończyła się kodem 0, także z `--strict`, ale bez orzeczeń TK (k.s.h., `WDU20240000018`: brakowało
+    4 wyroków), z niedziałającym linkiem „Tekst HTML” i podpowiedzią `tj WDU…`, która kończyła się 404;
+  - `struktura` podawała „Brak struktury” z kodem 1 (sprawdzony brak) dla aktu, który strukturę ma.
+
+  Teraz narzędzie jednym zapytaniem odczytuje z metadanych identyfikator ELI aktu i dalej używa jego.
+  Wynik `meta WDU20240000018` jest identyczny z `meta DU 2024 18`. Nieistniejący adres ISAP daje kod 2
+  z opisem budowy adresu.
+- Numer zeszytu dziennika („nr”) jest uwzględniany. Dotąd był pomijany, a 21 aktów M.P. (1946: 19, 2000: 2)
+  ma ten sam numer pozycji co akt z innego zeszytu: `meta "M.P. 2000 nr 22 poz. 469"` zwracała uchwałę Sejmu
+  z nr 23 zamiast komunikatu Prezesa GUS z nr 22 (kod 0, bez ostrzeżenia). Teraz:
+  - `"M.P. 2000 nr 22 poz. 469"`, `WMP20000220469` i `MP/2000/0220469` wskazują właściwy akt;
+  - sama pozycja, która należy do kilku aktów (`"M.P. 2000 poz. 469"`, `MP 1946 90` — trzy akty), daje kod 2
+    z listą kandydatów i gotowymi sygnaturami zamiast jednego aktu wybranego po cichu przez API;
+  - numer zeszytu, którego nie ma w API (literówka, „nr” przy roczniku od 2012 r.), nie blokuje wyniku,
+    gdy pozycja w roczniku jest jedna — narzędzie wypisuje `UWAGA` z adresem pokazanego aktu;
+  - przy sygnaturze sprzed 2012 r. bez numeru zeszytu narzędzie wykonuje jedno dodatkowe zapytanie, żeby
+    sprawdzić, czy pozycja jest jedna; gdy się to nie uda, wypisuje `UWAGA`, a `--strict` przerywa (kod 2).
+    Sygnatury od 2012 r. nie wymagają dodatkowego zapytania.
+- Pomiar: wszystkie roczniki Dz.U. i M.P. 1918–2026 z list API (218 list, 165 135 aktów) — w Dz.U. żadna
+  pozycja się nie powtarza, w M.P. powtarza się u 21 aktów. Po poprawce: 344 losowe akty z trzech epok
+  (1918–1999: 152, 2000–2011: 96, od 2012 r.: 96) podane jako adres ISAP, jako „nr … poz. …” (248 aktów
+  sprzed 2012 r.) i jako sama pozycja — we wszystkich 936 próbach narzędzie wskazało akt o tym samym ELI co
+  lista rocznika w API; 21 aktów z powtórzoną pozycją: adres ISAP, „nr … poz. …” i ELI wskazują właściwy akt
+  (63/63), sama pozycja daje odmowę z kandydatami (21/21).
+- Testy offline: 18 nowych w `tools/test_eli.py` (302), m.in. brak zapytań pod `/acts/W…/` z podzasobem
+  i brak zapytań sieciowych dla sygnatur od 2012 r.
+
+### UODO
+
+- Sygnatura decyzji, w której numer sprawy jest równy rokowi (np. `DKN.5130.2025.2025`), daje poprawny
+  identyfikator. Dotąd numer sprawy wypadał z niego razem z rokiem (`…:2025:dkn_5130`), więc decyzja nie
+  zostałaby znaleziona. W portalu UODO nie ma dziś takiej sygnatury (sprawdzone 4.12.2026), błąd nie dotknął
+  żadnej istniejącej decyzji.
+
+### Znane problemy
+
+- `docs/znane-problemy.md`: dopisane dwa błędy w danych API ELI — pole z adresem do wyświetlenia
+  (`displayAddress`) podaje w 21 aktach inny numer zeszytu (17) albo pozycję (4) niż adres ISAP i ELI, a 21 innych aktów
+  M.P. dzieli numer pozycji z innym aktem — oraz wiersz o błędach sygnatur w wersjach do 2.7.0.
+
 ### Dokumentacja
 
 - `docs/instalacja-claude-desktop.html`: kontrast tekstu spełnia WCAG AA (4,5:1) w obu motywach. W ciemnym

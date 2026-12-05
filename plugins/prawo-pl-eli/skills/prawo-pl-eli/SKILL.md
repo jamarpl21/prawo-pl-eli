@@ -1,6 +1,6 @@
 ---
 name: prawo-pl-eli
-version: 2.7.0
+version: 2.7.1
 description: >-
   Odpytuje OFICJALNE API ELI Sejmu (api.sejm.gov.pl/eli) — źródło pierwotne prawa polskiego
   (Dziennik Ustaw, Monitor Polski): wyszukiwanie aktów, TEKST JEDNOLITY, pojedyncze artykuły,
@@ -62,7 +62,7 @@ ELI="${CLAUDE_PLUGIN_ROOT}/skills/prawo-pl-eli/scripts/eli.py"
 #    sprawdzana w kodzie przed zapisem i przed każdym uruchomieniem; niezgodna = helper nie startuje.
 [ -f "$ELI" ] || ELI=$(python3 - <<'EOF'
 import hashlib, os, sys, urllib.request
-WERSJA, SHA256 = "2.7.0", "b08355fe12e63c59e1dc40628ad1ae3044dfad4a5997d682ba9f857e563bf674"
+WERSJA, SHA256 = "2.7.1", "73f296c1d7e0c6eb5d3b7fb7cfd9521d78af998d1c72e52788f288efa9790bda"
 URL = f"https://raw.githubusercontent.com/jamarpl21/prawo-pl-eli/v{WERSJA}/plugins/prawo-pl-eli/skills/prawo-pl-eli/scripts/eli.py"
 p = os.path.join(os.environ.get("TMPDIR", "/tmp"), f"prawo-pl-eli-{WERSJA}", "eli.py")
 try:
@@ -83,7 +83,9 @@ Nie szukaj helpera przez `find` po katalogach użytkownika ani systemu i nie pob
 (W przykładach niżej `python3 scripts/eli.py` oznacza `python3 "$ELI"`, jeśli nie jesteś w katalogu skilla.)
 
 Sygnaturę można podać w wielu formach: `DU 2000 1037`, `DU/2024/18`, `"Dz.U. 2024 poz. 18"`,
-`"Dz.U. 1997 nr 78 poz. 483"`, `WDU20240000018`, albo `DU/2000/1037` (ELI).
+`"Dz.U. 1997 nr 78 poz. 483"`, `WDU20240000018`, albo `DU/2000/1037` (ELI). Numer zeszytu („nr”) jest
+uwzględniany; dla 21 aktów M.P. z 1946 i 2000 r., które dzielą pozycję z innym aktem (np. `"M.P. 2000 poz. 469"`),
+narzędzie zażąda numeru zeszytu i poda kandydatów z gotowymi sygnaturami.
 
 ### Komendy
 

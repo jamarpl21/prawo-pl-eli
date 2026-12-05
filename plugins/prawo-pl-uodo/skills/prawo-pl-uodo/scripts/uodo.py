@@ -31,7 +31,7 @@ nieznana sygnatura, blokada --strict, pusty wynik będący artefaktem zapytania,
 import sys, json, re, time, warnings, argparse, urllib.request, urllib.parse, urllib.error
 from html.parser import HTMLParser
 
-__version__ = "2.7.0"  # trzymaj w zgodzie z plugin.json (sprawdza tools/validate.py)
+__version__ = "2.7.1"  # trzymaj w zgodzie z plugin.json (sprawdza tools/validate.py)
 BASE = "https://orzeczenia.uodo.gov.pl/api"
 CONTENT_HOSTS = ("orzeczenia.uodo.gov.pl",)
 POLA = "id,refid,refname,title,dates,kind,parts,publication"  # domyślne pola listy wyników
@@ -415,13 +415,14 @@ def _refid(s):
         czlon = rodzaj.lower() + (f"-{miasto.lower()}" if miasto else "")
         return f"urn:ndoc:court:pl:{typ}:{rok}:{wydz.lower()}_{czlon}_{nr}"
     czlony = [c for c in re.split(r"[.\s/]+", s) if c]
-    rok = next((c for c in reversed(czlony) if re.fullmatch(r"(19|20)\d{2}", c)), None)
-    if not rok or len(czlony) < 2:
+    i_rok = next((i for i in range(len(czlony) - 1, -1, -1) if re.fullmatch(r"(19|20)\d{2}", czlony[i])), None)
+    if i_rok is None or len(czlony) < 2:
         sys.exit(f"Nie umiem zbudować URN z {s!r}. Podaj sygnaturę (np. DKN.5131.9.2025) "
                  "albo pełny URN (urn:ndoc:gov:pl:uodo:2025:dkn_5131_9).")
+    # pomijamy tylko TEN jeden człon roku — numer sprawy równy rokowi (DKN.5130.2025.2025) zostaje w URN
     reszta = "_".join(c.lower().translate(str.maketrans("ąćęłńóśźż", "acelnoszz"))
-                      for c in czlony if c != rok)
-    return f"urn:ndoc:gov:pl:uodo:{rok}:{reszta}"
+                      for i, c in enumerate(czlony) if i != i_rok)
+    return f"urn:ndoc:gov:pl:uodo:{czlony[i_rok]}:{reszta}"
 
 
 def _timespan(od, do):
