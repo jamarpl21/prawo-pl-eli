@@ -1,6 +1,6 @@
 ---
 name: prawo-pl-eli
-version: 2.7.1
+version: 2.7.2
 description: >-
   Odpytuje OFICJALNE API ELI Sejmu (api.sejm.gov.pl/eli) — źródło pierwotne prawa polskiego
   (Dziennik Ustaw, Monitor Polski): wyszukiwanie aktów, TEKST JEDNOLITY, pojedyncze artykuły,
@@ -62,7 +62,7 @@ ELI="${CLAUDE_PLUGIN_ROOT}/skills/prawo-pl-eli/scripts/eli.py"
 #    sprawdzana w kodzie przed zapisem i przed każdym uruchomieniem; niezgodna = helper nie startuje.
 [ -f "$ELI" ] || ELI=$(python3 - <<'EOF'
 import hashlib, os, sys, urllib.request
-WERSJA, SHA256 = "2.7.1", "73f296c1d7e0c6eb5d3b7fb7cfd9521d78af998d1c72e52788f288efa9790bda"
+WERSJA, SHA256 = "2.7.2", "cb2aa8023473adb04210029f8e0af568979b9ad0d8489aed78c032c86ede1fdf"
 URL = f"https://raw.githubusercontent.com/jamarpl21/prawo-pl-eli/v{WERSJA}/plugins/prawo-pl-eli/skills/prawo-pl-eli/scripts/eli.py"
 p = os.path.join(os.environ.get("TMPDIR", "/tmp"), f"prawo-pl-eli-{WERSJA}", "eli.py")
 try:
@@ -96,6 +96,10 @@ narzędzie zażąda numeru zeszytu i poda kandydatów z gotowymi sygnaturami.
   (`/keywords`; wielkość liter bez znaczenia, polskie znaki — tak): hasło spoza słownika kończy się błędem
   z podobnymi hasłami, a nie „brakiem wyników". Gdy akt o tytule równym frazie (akt bazowy) nie zmieścił się
   na stronie, `szukaj` wskazuje jego pozycję (np. k.k. — pozycja 92 ze 101 trafień „Kodeks karny").
+  Gdy zapora Sejmu odrzuca wyszukiwarkę („Request Rejected”), nie ponawiaj zapytania: dodaj `--rok RRRR`
+  (bez `--haslo` i `--obowiazujace`) — `szukaj` przeszuka wtedy listę rocznika i oznaczy wynik
+  `UWAGA: … WYNIK ZASTĘPCZY` (te same trafienia i kolejność co wyszukiwarka). Bez znanego roku weź sygnaturę
+  z tabeli aktów bazowych niżej albo z wyszukiwarki ISAP i przejdź do `tj`.
 - **meta** — metadane aktu (tytuł, typ, status, daty, czy obowiązuje, hasła, ELI, pliki tekstu):
   `python3 scripts/eli.py meta DU 2000 1037`
   Daty są rozdzielone, bo API ma dwa różne pola: **„Data aktu"** (`announcementDate` = data wydania,
@@ -167,8 +171,9 @@ przypis „bez odsyłacza w treści tej strony", akapit będący samą datą (st
 „N) Zmiany tekstu…”/„N) Dodany przez…” (przypis wklejony w przepis), a także obszar odczytany niepewnie:
 tabela, w której zawija się kilka komórek jednego wiersza (słowa kolumn mogą być przemieszane), strona z ukrytą
 warstwą tekstu (osadzony PDF z drugą, niewidoczną kopią nagłówków), strona z notką marginesu, której nie dało się
-odciąć od treści (także notka urwana na dole strony), luka albo odwrócenie w numeracji art./§ w tekście z zeszytu
-1990–2011 albo z OCR → blokada, bez `--strict` ostrzeżenie „UWAGA: w tym tekście są miejsca odczytane z PDF
+odciąć od treści (także notka urwana na dole strony), strona ze znakiem wodnym „www.rcl.gov.pl" (akty ogłoszone
+2012–2016), którego nie dało się wyłączyć z odczytu (wiersze strony mogą być przestawione), luka albo odwrócenie
+w numeracji art./§ w tekście z zeszytu 1990–2011 albo z OCR → blokada, bez `--strict` ostrzeżenie „UWAGA: w tym tekście są miejsca odczytane z PDF
 niepewnie (N)" ze stroną PDF i artykułem każdego miejsca; z `--fragment` obszar liczy się tylko wtedy, gdy zachodzi
 na wypisany fragment (artykuł poza tabelą przechodzi);
 (7) zmiana po stanie tekstu, która JUŻ obowiązuje, a której
@@ -177,7 +182,8 @@ w przypisach), dotyczy wypisywanego artykułu — albo nie da się tego ustalić
 każda taka zmiana (cały tekst ma wtedy gdzieś stare brzmienie); (8) wyrok TK ogłoszony po stanie tekstu
 uznał wypisywany przepis (albo jego ust./§/pkt) za niezgodny bez zastrzeżenia zakresu → blokada (wyrok
 zakresowy/interpretacyjny i odroczona utrata mocy — tylko ostrzeżenie). **Czego `--strict` NIE sprawdza:**
-obcięcia listy `szukaj` (to jest jawnie wypisane) ani opóźnień indeksacji API (zmiany, której API jeszcze
+obcięcia listy `szukaj` (to jest jawnie wypisane), wyniku zastępczego `szukaj` z listy rocznika (jest oznaczony
+`UWAGA: … WYNIK ZASTĘPCZY`) ani opóźnień indeksacji API (zmiany, której API jeszcze
 nie zna, narzędzie nie zobaczy).
 
 Narzędzie samo ostrzega: `tekst` na akcie, który ma tekst jednolity, każe cytować z najnowszego t.j.;

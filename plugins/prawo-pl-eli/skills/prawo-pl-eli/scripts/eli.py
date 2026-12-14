@@ -31,7 +31,7 @@ import urllib.request, urllib.parse, urllib.error
 from html.parser import HTMLParser
 from html import unescape as _unescape
 
-__version__ = "2.7.1"  # trzymaj w zgodzie z plugin.json (sprawdza tools/validate.py)
+__version__ = "2.7.2"  # trzymaj w zgodzie z plugin.json (sprawdza tools/validate.py)
 BASE = "https://api.sejm.gov.pl/eli"
 CONTENT_HOSTS = ("api.sejm.gov.pl",)
 # Pamięć podręczna udanych GET-ów bez parametrów (metadane, odniesienia) w obrębie jednego
@@ -42,6 +42,15 @@ _CACHE = {}
 
 class VerificationUnknown(RuntimeError):
     """Zapytanie nie pozwoliło ustalić, czy dane istnieją."""
+
+
+class ZaporaOdrzucila(VerificationUnknown):
+    """Zapora (WAF) api.sejm.gov.pl odrzuciła żądanie (HTTP 200 + strona „Request Rejected”) — blokada po stronie
+    serwera, nie brak danych. `url` — odrzucony adres (None, gdy nieznany)."""
+
+    def __init__(self, komunikat, url=None):
+        super().__init__(komunikat)
+        self.url = url
 
 
 class BrakWynikow(SystemExit):
@@ -82,7 +91,9 @@ _opener = urllib.request.build_opener(_PrzekierowaniaHttps())
 
 
 def _get(path, params=None, soft=False):
-    """GET z jednym ponowieniem.
+    """GET; błędy HTTP 5xx i błędy sieci ponawia jeden raz (po 2 s). Odrzucenie przez zaporę
+    (HTTP 200 + strona "Request Rejected") NIE jest ponawiane — natychmiastowe ponowienie daje zwykle
+    ten sam wynik: przy soft=True rzuca ZaporaOdrzucila, bez soft kończy programem (kod 2).
 
     Zwraca dane, w tym pustą odpowiedź jako VERIFIED_ABSENT. Przy soft=True:
     HTTP 404 to zweryfikowany brak zasobu (None) — API ELI odpowiada 404 dla nieistniejącego
@@ -105,6 +116,8 @@ def _get(path, params=None, soft=False):
 
 
 def _pobierz(url, soft):
+    """Jedno GET pod `url`: HTTP 5xx i błąd sieci — jedno ponowienie; zapora („Request Rejected”) — bez ponowienia
+    (soft → ZaporaOdrzucila, inaczej kod 2 z komunikatem, że to blokada serwera, a nie brak danych)."""
     req = urllib.request.Request(url, headers={"User-Agent": f"eli-skill/{__version__}", "Accept": "application/json, text/html"})
     raw, ctype = None, ""
     for attempt in (1, 2):
@@ -128,11 +141,13 @@ def _pobierz(url, soft):
                 raise VerificationUnknown(f"błąd sieci: {url} ({e})") from e
             sys.exit(f"BŁĄD sieci: {url} ({e})")
     if raw is not None and "Request Rejected" in raw and "rejected" in raw.lower():
-        # zapora (WAF) api.sejm.gov.pl potrafi odrzucać wybrane URL-e (m.in. /text.html/{tree})
+        # zapora (WAF) api.sejm.gov.pl potrafi odrzucać wybrane URL-e (m.in. /text.html/{tree}), a 8.12.2026
+        # przez ok. 2 godziny odrzucała każde zapytanie do /acts/search (zgłoszenie #26)
         if soft:
-            raise VerificationUnknown(f"zapora api.sejm.gov.pl odrzuciła żądanie: {url}")
+            raise ZaporaOdrzucila(f"zapora api.sejm.gov.pl odrzuciła żądanie: {url}", url)
         sys.exit(f"BŁĄD: zapora api.sejm.gov.pl odrzuciła żądanie (Request Rejected): {url}\n"
-                 "Spróbuj ponownie; do pojedynczego artykułu użyj: tekst <syg> --fragment \"art. N\".")
+                 "To blokada po stronie serwera Sejmu, a nie brak danych. Natychmiastowe ponowienie zwykle daje "
+                 "ten sam wynik — spróbuj później.")
     if "json" in ctype:
         try:
             return json.loads(raw)
@@ -384,10 +399,11 @@ def pdf_do_tekstu_layout(pdf_bytes):
 _PDF_SLOWO = re.compile(r'<word xMin="([\d.]+)" yMin="([\d.]+)" xMax="([\d.]+)" yMax="([\d.]+)">([^<]*)</word>')
 
 
-def _pdf_slowa(bbox_html, obrocone=None):
+def _pdf_slowa(bbox_html, obrocone=None, znak_wodny=None):
     """Wynik `pdftotext -bbox` → [(szerokość, wysokość, [(x0, y0, x1, y1, słowo)])] dla każdej strony. Strona z tekstem obróconym
     o 90° jest we współrzędnych kierunku czytania (`_pdf_obroc`); `obrocone` (dict) dostaje wtedy {nr strony: dolna krawędź
-    poziomego nagłówka strony w pierwotnych współrzędnych albo None}."""
+    poziomego nagłówka strony w pierwotnych współrzędnych albo None}. `znak_wodny` (dict) dostaje {nr strony: okruchy ukośnego
+    znaku wodnego „www.rcl.gov.pl" w kolejności napisu} (`_pdf_okruchy_znaku`) — tych słów nie ma wtedy na liście słów strony."""
     strony = []
     for kawalek in bbox_html.split("<page ")[1:]:
         w = re.search(r'width="([\d.]+)" height="([\d.]+)"', kawalek)
@@ -395,11 +411,200 @@ def _pdf_slowa(bbox_html, obrocone=None):
             return []
         slowa = [(float(a), float(b), float(c), float(d), _unescape(t))
                  for a, b, c, d, t in _PDF_SLOWO.findall(kawalek)]
+        if znak_wodny is not None:
+            okruchy = _pdf_okruchy_znaku([(float(a), float(b), float(c), float(d), _unescape(t))
+                                          for a, b, c, d, t in _PDF_SLOWO_ZE_ZNAKIEM.findall(kawalek)])
+            if okruchy:
+                znak_wodny[len(strony)] = okruchy
+                slowa = [s for s in slowa if s not in okruchy]
         strona = _pdf_obroc(float(w.group(1)), float(w.group(2)), slowa)
         if strona[2] is not slowa and obrocone is not None:
             obrocone[len(strony)] = _pdf_naglowek_poziomy(float(w.group(2)), slowa)
         strony.append(strona)
     return strony
+
+
+# Ukośny znak wodny „www.rcl.gov.pl" (dostawiony przez iText) na każdej stronie urzędowego PDF aktu ogłoszonego od 2012 r.
+# `pdftotext -layout` rozrzuca go po stronie jako tokeny po 1–3 znaki, które zostawały w tekście jako osobne akapity („.go",
+# „v.p", „ww") albo na końcu wiersza treści („DZIENNIK URZĘDOWY RZECZYPOSPOLITEJ POLSKIEJ l"; M.P. 2013 poz. 200 i 2016 poz. 450).
+# W `-bbox` taki okruch to „słowo" o ogromnym polu: M.P. 2013 poz. 200 — „.go" 234 × 147 pt, „rcl" 234 × 112, „l" 172 × 23,5,
+# „ww" od x = −35,7 (stąd osobny wzorzec z ujemnymi współrzędnymi: `_PDF_SLOWO` takiego słowa nie czyta). Pomiar 14.12.2026
+# (poppler 26.10, 976 stron 94 PDF z lat 2012–2026): okruch ma co najmniej 69,7 pt szerokości na znak i 23,5 pt wysokości,
+# a zwykłe słowo z liter napisu („w", „o", „r.", „l") — najwyżej 13,8 pt na znak; wysokość bywa duża tylko przy dużym stopniu
+# pisma, a wtedy słowo jest wąskie („w" 11,5 × 22,1 pt w M.P. 2024 poz. 1; „r." 8,2 × 18,4 w Dz.U. 2014 poz. 900). Okruch musi
+# przekroczyć OBA progi (napis jest ukośny, więc jego pole jest i szerokie, i wysokie); próg szerokości (40 pt na znak) leży
+# 1,7 raza poniżej najmniejszego okruchu i 2,9 raza powyżej najszerszego zwykłego słowa, próg wysokości (20 pt) — poniżej
+# najniższego okruchu („l" 172 × 23,5 pt).
+# Usunięcie samych okruchów nie wystarcza: zwykły `-layout` układa wiersze strony razem z nimi i przestawia je (w 14 z 29 PDF
+# z lat 2012–2016). Dlatego tekst strony ze znakiem pochodzi z `pdftotext -layout -nodiag`, który ukośnego napisu nie czyta
+# — ale gubi też pierwsze słowa pieczęci podpisu, więc tylko po kontroli znaków (`_pdf_strona_bez_znaku`); bez niej
+# (stary pdftotext, strona przycięta, inna różnica) okruchy są usuwane z tekstu zwykłego (`_pdf_bez_okruchow`), a strona
+# jest oznaczana jako odczytana niepewnie.
+_ZNAK_WODNY_NAPIS = "www.rcl.gov.pl"
+_PDF_SLOWO_ZE_ZNAKIEM = re.compile(
+    r'<word xMin="(-?[\d.]+)" yMin="(-?[\d.]+)" xMax="(-?[\d.]+)" yMax="(-?[\d.]+)">([^<]*)</word>')
+_ZNAK_WODNY_SZER_NA_ZNAK = 40   # pt szerokości pola na znak okruchu (co najmniej)
+_ZNAK_WODNY_WYS = 20            # pt wysokości pola okruchu (co najmniej)
+
+
+def _pdf_okruchy_znaku(slowa):
+    """Słowa strony z `-bbox` (także o ujemnych współrzędnych) → okruchy ukośnego znaku wodnego „www.rcl.gov.pl" w kolejności
+    napisu albo [] (strona bez znaku). Okruch = słowo złożone tylko ze znaków napisu, o polu ponad progi `_ZNAK_WODNY_*`. Strona
+    jest oznakowana dopiero, gdy jej okruchy ułożone wzdłuż napisu (napis jest ukośny, więc po środku pola w poziomie albo
+    w pionie, w jedną albo drugą stronę — także na stronie obróconej) składają się dokładnie na „www.rcl.gov.pl"; inaczej
+    (np. jeszcze jedno wielkie słowo z tych liter) nic nie jest okruchem."""
+    kandydaci = [s for s in slowa if s[4] and set(s[4]) <= set(_ZNAK_WODNY_NAPIS)
+                 and s[2] - s[0] >= _ZNAK_WODNY_SZER_NA_ZNAK * len(s[4]) and s[3] - s[1] >= _ZNAK_WODNY_WYS]
+    if not kandydaci:
+        return []
+    for klucz, wstecz in ((lambda s: s[0] + s[2], False), (lambda s: s[0] + s[2], True),
+                          (lambda s: s[1] + s[3], False), (lambda s: s[1] + s[3], True)):
+        kolejno = sorted(kandydaci, key=klucz, reverse=wstecz)
+        if "".join(s[4] for s in kolejno) == _ZNAK_WODNY_NAPIS:
+            return kolejno
+    return []
+
+
+def _pdf_bez_okruchow(tekst, okruchy, slowa=()):
+    """Strona z `-layout` + okruchy znaku wodnego tej strony (`_pdf_okruchy_znaku`) + pozostałe słowa bbox strony → strona
+    bez okruchów. Droga awaryjna `_pdf_strona_bez_znaku`, gdy nie da się wziąć tekstu `-nodiag`.
+
+    Okruch jest w `-layout` osobnym tokenem (osobny wiersz albo koniec wiersza treści); dwa sąsiednie okruchy bywają sklejone
+    w jeden token („w.rcl" — Dz.U. 2014 poz. 900 s. 33). Token jest usuwany tylko wtedy, gdy da się go jednoznacznie przypisać
+    okruchom: jest ciągiem kolejnych okruchów napisu, nie ma takiego słowa w treści strony (`slowa`: „l" w „lit. l"), każde jego
+    wystąpienie na stronie przypada na inne okruchy, a podział napisu na usuwane tokeny jest jeden (spośród podziałów
+    obejmujących najwięcej znaków napisu). Okruch, którego nie ma w tekście jako osobnego tokenu (sklejony ze znakiem treści:
+    „ww*" — Dz.U. 2016 poz. 1 s. 11; strona przycięta), zostaje pominięty, a reszta usunięta; przy niejednoznaczności strona
+    zostaje bez zmian — lepszy okruch niż utrata słowa. Wiersz z samych okruchów znika razem z pustymi wierszami tuż przed
+    nim (wstawionymi przez `-layout` z powodu okruchu); okruch w wierszu treści zamienia się w spacje (kolumny zostają na
+    miejscu), a spacje na końcu wiersza znikają. Przestawionych przez okruch wierszy (`-layout` układa wiersze strony razem
+    z nim: „2)   1)" nad „h)", M.P. 2016 poz. 1 s. 3) to nie naprawia."""
+    napisy = [o[4] for o in okruchy]
+    k = len(napisy)
+    segmenty = {"".join(napisy[i:j]) for i in range(k) for j in range(i + 1, k + 1)}
+    tresc = {s[4] for s in slowa}       # ten sam napis jako słowo treści strony — tokenu nie da się przypisać okruchowi
+    lines = tekst.split("\n")
+    tokeny = {}     # token → [(nr wiersza, początek, koniec)]
+    for n, l in enumerate(lines):
+        for m in re.finditer(r"\S+", l):
+            if m.group() in segmenty and m.group() not in tresc:
+                tokeny.setdefault(m.group(), []).append((n, m.start(), m.end()))
+    najlepsze = [0, set()]      # [liczba znaków napisu w usuwanych tokenach, {podział}]
+
+    def szukaj(i, uzyte, znakow):
+        if i == k:
+            # token użyty mniej razy, niż stoi na stronie — nie wiadomo, które wystąpienie jest okruchem
+            if znakow and all(ile == len(tokeny[t]) for t, ile in uzyte.items()):
+                if znakow > najlepsze[0]:
+                    najlepsze[:] = [znakow, set()]
+                if znakow == najlepsze[0]:
+                    najlepsze[1].add(tuple(sorted(uzyte.items())))
+            return
+        szukaj(i + 1, uzyte, znakow)     # okruchu nie ma w tekście jako osobnego tokenu (sklejony z treścią, przycięty)
+        for j in range(i + 1, k + 1):
+            t = "".join(napisy[i:j])
+            if uzyte.get(t, 0) < len(tokeny.get(t, ())):
+                uzyte[t] = uzyte.get(t, 0) + 1
+                szukaj(j, uzyte, znakow + len(t))
+                uzyte[t] -= 1
+                if not uzyte[t]:
+                    del uzyte[t]
+    szukaj(0, {}, 0)
+    if len(najlepsze[1]) != 1:
+        return tekst
+    (podzial,) = najlepsze[1]
+    zmiany = {}
+    for t, _ in podzial:
+        for n, a, b in tokeny[t]:
+            zmiany.setdefault(n, []).append((a, b))
+    usun = set()
+    for n, zakresy in zmiany.items():
+        l = lines[n]
+        for a, b in zakresy:
+            l = l[:a] + " " * (b - a) + l[b:]
+        if l.strip():
+            lines[n] = l.rstrip(" ")
+        else:
+            usun.add(n)
+    # `-layout` stawia przed wierszem okruchu puste wiersze wg odległości od poprzedniego wiersza do (dalekiej) linii bazowej
+    # okruchu — zwykle 4 (tyle co najwyżej wstawia), a po nim żadnego. Bez okruchu (wzorzec `-nodiag`, 14.12.2026: 681 takich
+    # wierszy w 29 PDF z lat 2012–2016) między sąsiadami nie było pustego wiersza w 453 przypadkach, a był jeden lub więcej
+    # w 228 — którego z nich, nie widać w samym tekście, a oszacowanie z wysokości słów bbox (stopień pisma) trafiało w ok. 60%.
+    # Puste wiersze przed okruchem znikają więc razem z nim; wynik końcowy `tekst` był w tej próbie taki sam przy usuwaniu
+    # wszystkich, żadnego i wszystkich poza jednym (akapity są sklejane po wcięciu, nie po pustych wierszach).
+    for n in sorted(usun):
+        p = n - 1
+        while p >= 0 and not lines[p].strip():
+            usun.add(p)
+            p -= 1
+    return "\n".join(l for n, l in enumerate(lines) if n not in usun)
+
+
+# Pieczęć podpisu elektronicznego na 1. stronie aktu („Dokument podpisany przez Jarosław …", „Elektronicznie podpisany przez
+# …") stoi w strumieniu strony tuż po znaku wodnym, a `-nodiag` gubi jej pierwsze słowa. Pomiar 14.12.2026 (153 strony ze znakiem
+# w 29 PDF z lat 2012–2016): zgubione były wyłącznie pierwsze słowo pieczęci („Elektronicznie" 8×, „Dokument" 21×) albo dwa
+# pierwsze („Dokument podpisany" 9× — gdy „podpisany" stoi wiersz niżej), a pieczęć była zawsze pierwszymi słowami `-bbox`
+# strony, w górnym pasie (y1 < 39 pt na stronie 842 pt) i prawej połowie strony (x0 ≥ 465 pt). Inne słowa nie ginęły.
+_PIECZEC_POCZATEK = ("Elektronicznie", "Dokument")
+_PIECZEC_PAS = 0.06     # górny pas strony (część wysokości), w którym stoi pieczęć
+
+
+def _pdf_pieczec(slowa, w, h):
+    """Pierwsze słowa pieczęci podpisu, które `-nodiag` może zgubić: [] albo 1–2 słowa bbox — pierwsze słowo strony
+    („Elektronicznie"/„Dokument") i, jeśli tuż po nim, „podpisany"; oba w górnym pasie i prawej połowie strony."""
+    def w_rogu(s):
+        return s[3] < _PIECZEC_PAS * h and s[0] > 0.5 * w
+    if not slowa or slowa[0][4] not in _PIECZEC_POCZATEK or not w_rogu(slowa[0]):
+        return []
+    if len(slowa) > 1 and slowa[1][4] == "podpisany" and w_rogu(slowa[1]):
+        return slowa[:2]
+    return slowa[:1]
+
+
+def _pdf_znaki(t):
+    """Wielozbiór znaków tekstu bez białych znaków: {znak: ile}."""
+    out = {}
+    for c in t:
+        if not c.isspace():
+            out[c] = out.get(c, 0) + 1
+    return out
+
+
+def _pdf_minus(a, b):
+    """Wielozbiór `a` − `b` (tylko dodatnie krotności)."""
+    return {c: n - b.get(c, 0) for c, n in a.items() if n > b.get(c, 0)}
+
+
+def _pdf_strona_bez_znaku(tekst, tekst_nodiag, okruchy, slowa, w, h, powod=""):
+    """Strona ze znakiem wodnym → (tekst strony, słowa bbox strony, powód odczytu awaryjnego albo "").
+
+    Tekst bierzemy z `pdftotext -layout -nodiag` (`tekst_nodiag`): pomija ukośny napis, więc wiersze strony stoją w swojej
+    kolejności — zwykły `-layout` układa je razem z okruchami i przestawia („2) 3) 4) 5)" nad pozycjami listy — Dz.U. 2016 poz. 1
+    s. 2; przypis 1 wklejony w pkt 3 — Dz.U. 2013 poz. 872 s. 2). Ale `-nodiag` gubi też pierwsze słowa pieczęci podpisu
+    (`_pdf_pieczec`), więc strona `-nodiag` jest brana tylko po kontroli znaków (bez białych, jako wielozbiory): zwykła strona
+    ma mieć dokładnie znaki napisu „www.rcl.gov.pl" i ewentualnie pierwszych słów pieczęci więcej, a żadnego znaku mniej.
+    Zgubione słowa pieczęci (to nie treść aktu) znikają wtedy też ze słów strony. Przy jakiejkolwiek innej różnicy, bez tekstu
+    `-nodiag` albo gdy podano `powod` (strona przycięta) — droga awaryjna: okruchy usuwane z tekstu zwykłego
+    (`_pdf_bez_okruchow`), a powód wraca do oznaczenia strony jako obszaru niepewnego „znak"."""
+    if not powod:
+        zwykle, bez = _pdf_znaki(tekst), _pdf_znaki(tekst_nodiag)
+        nadmiar, brak = _pdf_minus(zwykle, bez), _pdf_minus(bez, zwykle)
+        pieczec = _pdf_pieczec(slowa, w, h)
+        for k in range(len(pieczec) + 1):
+            if not brak and nadmiar == _pdf_znaki(_ZNAK_WODNY_NAPIS + "".join(s[4] for s in pieczec[:k])):
+                return tekst_nodiag, [s for s in slowa if s not in pieczec[:k]], ""
+        reszta = _pdf_minus(nadmiar, _pdf_znaki(_ZNAK_WODNY_NAPIS))
+        for k in range(len(pieczec), 0, -1):       # w opisie bez zgubionych słów pieczęci
+            p = _pdf_znaki("".join(s[4] for s in pieczec[:k]))
+            if not _pdf_minus(p, reszta):
+                reszta = _pdf_minus(reszta, p)
+                break
+        zgubione = "".join(sorted(c * n for c, n in reszta.items()))
+        dodane = "".join(sorted(c * n for c, n in brak.items()))
+        powod = ("tekst bez znaku wodnego (-nodiag) nie zgadza się ze zwykłym"
+                 + (f": brak znaków „{zgubione[:20]}”" if zgubione else "")
+                 + (f"{';' if zgubione else ':'} nadmiar znaków „{dodane[:20]}”" if dodane else ""))
+    return _pdf_bez_okruchow(tekst, okruchy, slowa), slowa, powod
 
 
 def _pdf_naglowek_poziomy(h, slowa):
@@ -746,12 +951,19 @@ def pdf_do_tekstu_z_notkami(pdf_bytes, zeszyt=False, indeksy=True):
     Gdy `-layout` dał tekst, a `-bbox` nie dał tyle samo stron (awaria `pdftotext -bbox` — `_pdftotext` zwraca wtedy pusty
     napis), indeksy górne i odsyłacze NIE są oznaczane (strony mogłyby się rozjechać), a `info` dostaje
     „bez_wspolrzednych" = (stron bbox, stron -layout). Działa wtedy dawna reguła kształtu `_PDF_ODSYLACZ`, która zjada cyfry
-    liczby przed przypisem („152,61" + „3)" → „152,") — dotąd po cichu; `cmd_tekst` ostrzega, a `--strict` blokuje."""
+    liczby przed przypisem („152,61" + „3)" → „152,") — dotąd po cichu; `cmd_tekst` ostrzega, a `--strict` blokuje.
+
+    Strona z ukośnym znakiem wodnym „www.rcl.gov.pl" (akty ogłoszone 2012–10.2016) ma tekst z `-layout -nodiag`, sprawdzony
+    `_pdf_strona_bez_znaku`; gdy kontrola nie przejdzie, okruchy są usuwane z tekstu zwykłego, a `info["strony_flagi"]`
+    dostaje dla tej strony („znak", powód) — obszar niepewny w `pdf_layout_do_tekstu`."""
     raw = pdf_do_tekstu_layout(pdf_bytes)
     if not raw or zeszyt and not indeksy:
         return raw, {}, {}
     obrocone = {}
-    strony = _pdf_slowa(_pdftotext(["-bbox", "-enc", "UTF-8"], pdf_bytes), obrocone)
+    # okruchy ukośnego znaku wodnego (od 2012 r.) — poza słowami stron, a tekst takiej strony niżej (`_pdf_strona_bez_znaku`);
+    # zeszyt 1990–2011 ma znak pionowy, usuwany przez `_pdf_bez_znaku_wodnego`
+    wodne = None if zeszyt else {}
+    strony = _pdf_slowa(_pdftotext(["-bbox", "-enc", "UTF-8"], pdf_bytes), obrocone, wodne)
     caly = raw.split("\f")
     stron_layout = len(caly) - 1 if raw.endswith("\f") else len(caly)
     if len(strony) != stron_layout:
@@ -761,6 +973,7 @@ def pdf_do_tekstu_z_notkami(pdf_bytes, zeszyt=False, indeksy=True):
         for nr, (_, _, slowa) in enumerate(strony):
             caly[nr] = _pdf_oznacz_indeksy(caly[nr], slowa, w_miejscu=True)
         return "\f".join(caly), {}, {}
+    przyciete = set()       # strony, których tekst to ponowny `-layout` z przycięciem (obrócone, z notkami marginesu)
     for nr, y in obrocone.items():
         if y is not None:       # strona obrócona — bez poziomego nagłówka (`_pdf_naglowek_poziomy`)
             h, w = strony[nr][0], strony[nr][1]
@@ -768,6 +981,7 @@ def pdf_do_tekstu_z_notkami(pdf_bytes, zeszyt=False, indeksy=True):
                                 str(int(y) + 1), "-W", str(int(w) + 1), "-H", str(int(h - y) + 1)], pdf_bytes)
             if ciete.strip():
                 caly[nr] = ciete.rstrip("\f")
+                przyciete.add(nr)
     _, marg, info = _pdf_margines(strony)
     for nr, notka in info.pop("nieprzyciete", []):
         info.setdefault("strony_flagi", {}).setdefault(nr, []).append(("notka", notka))
@@ -782,7 +996,22 @@ def pdf_do_tekstu_z_notkami(pdf_bytes, zeszyt=False, indeksy=True):
             for nr, (p, strona) in marg.items():
                 if p == szer:
                     caly[nr], notki[nr], przyciecie[nr] = ciete[nr], strona, p
+                    przyciete.add(nr)
+    bez_skosu, awaria = [], ""      # strony z `-layout -nodiag` (tylko gdy jest znak wodny)
+    if wodne:
+        nodiag = _pdftotext(["-layout", "-nodiag", "-enc", "UTF-8"], pdf_bytes)
+        bez_skosu = nodiag.split("\f") if nodiag else []
+        if not nodiag:
+            awaria = "pdftotext nie dał tekstu z opcją -nodiag (starsza wersja?)"
+        elif len(bez_skosu) != len(caly):
+            awaria = f"-nodiag dał inną liczbę stron ({len(bez_skosu)} zamiast {len(caly)})"
     for nr, (w, h, slowa) in enumerate(strony):
+        if nr in wodne:     # tekst ostateczny strony — także przycięty wyżej (strona obrócona, notki marginesu)
+            powod = awaria or ("strona przycięta (obrócona albo z notkami marginesu)" if nr in przyciete else "")
+            caly[nr], slowa, powod = _pdf_strona_bez_znaku(caly[nr], "" if powod else bez_skosu[nr], wodne[nr], slowa, w, h,
+                                                           powod)
+            if powod:       # → `pdf_layout_do_tekstu`, obszar niepewny „znak"
+                info.setdefault("strony_flagi", {}).setdefault(nr, []).append(("znak", powod))
         na_stronie = [s for s in slowa if s[0] < przyciecie.get(nr, w + 1)]
         caly[nr], zdublowane = _pdf_bez_ukrytych_przypisow(caly[nr], na_stronie)
         if zdublowane:      # → `pdf_layout_do_tekstu`, obszar niepewny „warstwa"
@@ -1033,6 +1262,64 @@ def _pdf_punkt_obwieszczenia(blok, numery, tresc_strony):
     return not any(_ODS_POTW + n + ")" in tresc_strony for n in numery)
 
 
+# nagłówek nowej jednostki aktu na początku wiersza — bez cudzysłowu i nawiasu przed nim, więc nie cytat w przypisie
+_PDF_NOWA_JEDNOSTKA = re.compile(r"(?:§\s*\d+[a-z]*|Art\.\s*\d+[a-z]*)\.(?:\s|$)")
+
+
+def _pdf_koniec_wyliczenia(blok, numery, tresc_strony, odsylacze):
+    """Czy „blok przypisów" z dołu strony to w rzeczywistości dalszy ciąg treści aktu: ostatni punkt wyliczenia, po nim
+    nowa jednostka i podpis? Dz.U. 2012 poz. 1 s. 2 (14.12.2026, obraz strony): strona zaczyna się pod nagłówkiem od
+    „6) pkt 9.1. otrzymuje brzmienie: …", dalej „§ 2. Rozporządzenie wchodzi w życie po upływie 14 dni…" i podpis — reguła
+    bloku przypisów (blok po pustym wierszu, „N)" na marginesie, fraza „wchodzi w życie") brała całą stronę za przypis 6
+    „bez odsyłacza", a przepis o wejściu w życie znikał z treści. Treść, gdy naraz: (a) tekst pierwszego „N)" zaczyna się
+    małą literą albo „§" (dalszy ciąg zdania „…zmiany: 1) …"; przypis zaczyna się wielką literą), (b) żaden numer bloku nie ma
+    na stronie odsyłacza — ani po kształcie, ani potwierdzonego współrzędnymi, (c) któryś wiersz bloku zaczyna się
+    nagłówkiem nowej jednostki „§ N." albo „Art. N." (cytat w przypisie stoi w cudzysłowie: „„§ 2. …"). Ostatnia strona
+    aktu zmieniającego ma taki układ; prawdziwy przypis spełnia co najwyżej dwa z tych warunków."""
+    pierwszy = next((m.group(2) or "" for w, t, _ in blok if w == 0 for m in [_PDF_PRZYPIS.match(t)] if m), "")
+    if not (pierwszy[:1].islower() or pierwszy.startswith("§")):
+        return False
+    if set(numery) & odsylacze or any(_ODS_POTW + n + ")" in tresc_strony for n in numery):
+        return False
+    return any(_PDF_NOWA_JEDNOSTKA.match(t) for _, t, _ in blok)
+
+
+# dopisek wydawcy przy ostatnim akcie rocznika — odsyłacz „*)" stoi przy „Poz. 1742*)" w nagłówku 1. strony
+# („*   )" — gwiazdka i nawias rozsunięte w `-layout`: M.P. 2021 poz. 1206)
+_PDF_DOPISEK_WYDAWCY = re.compile(r"\*\s*\)\s*Ostatnia pozycja w \d{4} r\.")
+
+
+def _pdf_dopisek_wydawcy(wiersze):
+    """Dopisek wydawcy „*)   Ostatnia pozycja w 2013 r." na samym dole strony → (wiersze bez niego i bez pustych wierszy nad nim,
+    [(0, dopisek, notki)]); bez dopisku → (wiersze, []). 14.12.2026, 26 aktów z tym dopiskiem w próbie (ostatnie pozycje Dz.U.
+    2013–2024 i M.P. 2012–2025): zawsze na dole 1. strony, po pustym wierszu, pod przypisami albo pod podpisem — w jednym wierszu
+    („*)   Ostatnia…", 7 aktów) albo w dwóch, jak przypis („*)" na marginesie, wcięte „Ostatnia pozycja w 2015 r.", 18; „*   )"
+    — M.P. 2021/1206). W 7 aktach reguła bloku przypisów brała dopisek za ostatni blok strony i przypisów nie rozpoznawała
+    (Dz.U. 2013 poz. 1742: przy odsyłaczach „treści przypisu nie odnaleziono", a przypisy w ostatnim przepisie strony
+    „2) sprzęt agrolotniczy. 1) Minister Rolnictwa…"), w 13 dopisek doklejał się do przypisu albo do treści („Prezes Rady
+    Ministrów: B. Szydło *) Ostatnia pozycja w 2015 r."). Dopisek nie jest treścią aktu, ale nie ginie — `_pdf_strona` oddaje
+    go jako ostatni wiersz strony, a `pdf_layout_do_tekstu` stawia go w osobnym akapicie. Tylko pełne brzmienie i tylko na końcu
+    strony: inny wiersz od „*)" („*) Niepotrzebne skreślić.") zostaje jak był."""
+    niepuste = [i for i, (_, t, _) in enumerate(wiersze) if t]
+    if not niepuste:
+        return wiersze, []
+    p = niepuste[-1]
+    w, t, _ = wiersze[p]
+    if w == 0 and _PDF_DOPISEK_WYDAWCY.fullmatch(t):
+        poczatek, tekst = p, t
+    elif len(niepuste) > 1 and niepuste[-2] == p - 1 and wiersze[p - 1][0] == 0 and re.fullmatch(r"\*\s*\)", wiersze[p - 1][1]) \
+            and w > 0 and _PDF_DOPISEK_WYDAWCY.fullmatch("*) " + t):
+        poczatek, tekst = p - 1, "*) " + t
+    else:
+        return wiersze, []
+    reszta = wiersze[:poczatek]
+    while reszta and not reszta[-1][1]:
+        reszta.pop()
+    if not reszta:
+        return wiersze, []
+    return reszta, [(0, tekst, [n for _, _, notki in wiersze[poczatek:] for n in notki])]
+
+
 def _pdf_strona(page, pierwsza, info=None, notki_bbox=None, obwieszczenie=False, stopka=None, przypis_niedokonczony=False):
     """Jedna strona z `pdftotext -layout` → (linie treści [(wcięcie, tekst, notki)], przypisy {nr: treść}).
 
@@ -1111,6 +1398,8 @@ def _pdf_strona(page, pierwsza, info=None, notki_bbox=None, obwieszczenie=False,
     wiersze = [(0, "", []) if not l.strip() else
                (len(l) - len(l.lstrip(" ")) - margines, " ".join(l.split()), notki_wierszy.get(k) or [])
                for k, l in enumerate(lines)]
+    # dopisek wydawcy „*) Ostatnia pozycja w RRRR r." nie jest blokiem strony dla żadnej reguły przypisów — wraca na koniec
+    wiersze, dopisek = _pdf_dopisek_wydawcy(wiersze)
     przypisy = {}
     # przypisy pod kreską („———————" + „1) …" do pustego wiersza) — w zeszytach z lat 1990–2011 stoją na dole
     # łamu, więc po rozdzieleniu łamów bywają w środku strony (`_pdf_lamy`)
@@ -1159,7 +1448,8 @@ def _pdf_strona(page, pierwsza, info=None, notki_bbox=None, obwieszczenie=False,
         odsylacze = set(_PDF_ODSYLACZ.findall(tresc_strony))
         tekst_bloku = " ".join(t for w, t, _ in blok)
         if ((set(numery) & odsylacze) or any(f in tekst_bloku for f in _PDF_FRAZY_PRZYPISU)) \
-                and not (obwieszczenie and _pdf_punkt_obwieszczenia(blok, numery, tresc_strony)):
+                and not (obwieszczenie and _pdf_punkt_obwieszczenia(blok, numery, tresc_strony)) \
+                and not _pdf_koniec_wyliczenia(blok, numery, tresc_strony, odsylacze):
             biezacy = None
             for w, t, _ in blok:
                 m = _PDF_PRZYPIS.match(t) if w == 0 else None
@@ -1169,13 +1459,13 @@ def _pdf_strona(page, pierwsza, info=None, notki_bbox=None, obwieszczenie=False,
                 elif biezacy is not None:
                     przypisy[biezacy] = _doklej(przypisy[biezacy], t)
             wiersze = wiersze[:k]
-            return [(w, t, n) for w, t, n in wiersze if t], przypisy
+            return [(w, t, n) for w, t, n in wiersze if t] + dopisek, przypisy
     wiersze = _pdf_przypisy_po_odstepie(wiersze, przypisy, przypis_niedokonczony)
     if not przypisy:
         wiersze = _pdf_przypisy_bez_odstepu(wiersze, przypisy)
     if przypis_niedokonczony and not przypisy:
         wiersze = _pdf_dokonczenie_przypisu(wiersze, przypisy)
-    return [(w, t, n) for w, t, n in wiersze if t], przypisy
+    return [(w, t, n) for w, t, n in wiersze if t] + dopisek, przypisy
 
 
 _PDF_NAGLOWEK_JEDNOSTKI = re.compile(r"^[\[<„]?(Art\.\s*\d|§\s*\d|Rozdział\s|ROZDZIAŁ\s|Dział\s|DZIAŁ\s|Tytuł\s|TYTUŁ\s|"
@@ -1476,11 +1766,12 @@ def _przypis_bez_odsylacza(n, tresc):
 
 
 # Obszary tekstu z PDF odczytane niepewnie, które nie mają w tekście własnej etykiety (jak „[przypis N)] (treści … nie
-# odnaleziono…)"): tabela z wielowierszowymi komórkami, strona z ukrytą warstwą tekstu, luka albo odwrócenie w numeracji jednostek.
+# odnaleziono…)"): tabela z wielowierszowymi komórkami, strona z ukrytą warstwą tekstu, luka albo odwrócenie w numeracji jednostek,
+# notka marginesu nieodcięta od treści, strona ze znakiem wodnym odczytana bez `-nodiag` („znak" — `_pdf_strona_bez_znaku`).
 # `pdf_layout_do_tekstu` oznacza akapity takiego obszaru niewidocznymi znakami (prywatny zakres Unicode), a po złożeniu tekstu
 # zdejmuje je i zapisuje w `info["niepewne_obszary"]` pozycje (początek, koniec) w WYNIKOWYM tekście — bez żadnej zmiany samego
 # tekstu. `_niepewne_miejsca_pdf` ostrzega o obszarze, gdy zachodzi on na wypisany fragment (albo zawsze — przy pełnym tekście).
-_RODZAJE_OBSZAROW = ("tabela", "warstwa", "numeracja", "notka")
+_RODZAJE_OBSZAROW = ("tabela", "warstwa", "numeracja", "notka", "znak")
 _ZN_KONIEC = ""          # koniec oznaczonego akapitu
 _ZN_OBSZAR = 0xF0000           # + 0x1000 × rodzaj + strona (od 0): początek akapitu obszaru
 _ZN_STRONA = 0xF8000           # + strona (od 0): akapit zaczynający jednostkę — do stron luk w numeracji
@@ -1709,6 +2000,7 @@ def pdf_layout_do_tekstu(raw, info=None, notki=None, strony_flagi=None, strona0=
     akapity = []        # [wcięcie_nagłówka(bool), tekst, {strony}, [notki marginesu], {(rodzaj obszaru, strona)}]
     przypisy = {}       # nr strony → {nr przypisu: treść}
     poprzedni_naglowek = False
+    akapit_dopisku = None       # indeks akapitu z dopiskiem wydawcy „*) Ostatnia pozycja w RRRR r."
     # strony obwieszczenia Marszałka Sejmu (przed stroną „Załącznik do obwieszczenia") — `_pdf_punkt_obwieszczenia`
     strona_zal = next((i for i, s in enumerate(strony) if re.search(r"(?im)^\W*Załącznik\s+do\s+obwieszczenia", s)), None)
     if strona_zal is not None and not re.search(r"jednolitego\s+tekstu", "\n".join(strony[:strona_zal + 1])):
@@ -1754,15 +2046,20 @@ def pdf_layout_do_tekstu(raw, info=None, notki=None, strony_flagi=None, strona0=
             naglowek = wciecie >= _PDF_WCIECIE_NAGLOWKA and len(t) <= _PDF_MAKS_NAGLOWEK
             if naglowek:
                 t = _zlacz_rozstrzelone(t)
+            # dopisek wydawcy z końca strony (`_pdf_dopisek_wydawcy`) — osobny akapit, do którego nic się nie dokleja
+            dopisek = k == len(wiersze) - 1 and _PDF_DOPISEK_WYDAWCY.fullmatch(t)
             nowy = (naglowek or poprzedni_naglowek or not akapity
-                    or (wciecie > 0 and _PDF_NOWY_AKAPIT.match(t)) or _PDF_JEDNOSTKA.match(t))
+                    or (wciecie > 0 and _PDF_NOWY_AKAPIT.match(t)) or _PDF_JEDNOSTKA.match(t) or dopisek)
             if nowy:
                 akapity.append([naglowek, t, {nr}, list(notki_wiersza), flagi])
+                akapit_dopisku = len(akapity) - 1 if dopisek else None
             else:
-                akapity[-1][1] = _doklej(akapity[-1][1], t)
-                akapity[-1][2].add(nr)
-                akapity[-1][3].extend(notki_wiersza)
-                akapity[-1][4] |= flagi
+                # dalszy ciąg zdania z następnej strony idzie do akapitu sprzed dopisku, jak gdyby dopisku nie było
+                cel = akapity[-2] if akapit_dopisku == len(akapity) - 1 and len(akapity) > 1 else akapity[-1]
+                cel[1] = _doklej(cel[1], t)
+                cel[2].add(nr)
+                cel[3].extend(notki_wiersza)
+                cel[4] |= flagi
             poprzedni_naglowek = naglowek
         if dalszy:
             akapity.append([False, dalszy, {nr}, [], set(flagi_strony)])
@@ -4154,7 +4451,6 @@ def _akty_bazowe_dalej(a, total, items):
     (do 500 pozycji); awaria → [] (to tylko podpowiedź, lista wyników jest pełna co do liczby)."""
     if not a.fraza or a.offset or total > 500:
         return []
-    fraza = _norm_tytul(a.fraza)
     params = {"title": a.fraza, "limit": total, "offset": 0, "type": a.typ, "year": a.rok,
               "publisher": a.wyd, "keyword": a.haslo}
     if a.obowiazujace:
@@ -4165,47 +4461,83 @@ def _akty_bazowe_dalej(a, total, items):
         return []
     if not isinstance(wszystkie, dict):
         return []
+    return _tytul_rowny_frazie(a.fraza, wszystkie.get("items") or [], items)
+
+
+def _tytul_rowny_frazie(fraza, wszystkie, items):
+    """(n, akt) z pełnej listy trafień `wszystkie` (n — indeks na tej liście), których tytuł bez „Ustawa z dnia
+    … r." JEST frazą, a których nie ma na stronie `items`."""
+    fraza = _norm_tytul(fraza)
     na_stronie = {it.get("ELI") for it in items}
     out = []
-    for n, it in enumerate(wszystkie.get("items") or []):
+    for n, it in enumerate(wszystkie):
         rdzen = re.sub(r"(?i)^\s*\w+\s+z\s+dnia\s+\d{1,2}\s+\w+\s+\d{4}\s*r\.?\s*", "", it.get("title") or "")
         if _norm_tytul(rdzen) == fraza and it.get("ELI") not in na_stronie:
             out.append((n, it))
     return out
 
 
-def cmd_szukaj(a):
-    # sam filtr (np. --wyd MP --rok 2026) API przyjmuje — odmowa była zbędna (audyt 2026-08, „eli × zero-results")
-    if not (a.fraza or a.haslo or a.typ or a.rok or a.wyd):
-        sys.exit("Podaj frazę tytułu (np. szukaj \"Kodeks cywilny\"), --haslo albo filtr (--typ, --rok, --wyd).")
-    params = {"title": a.fraza, "limit": a.limit, "offset": a.offset, "type": a.typ,
-              "year": a.rok, "publisher": a.wyd, "keyword": a.haslo}
-    if a.obowiazujace:
-        params["inForce"] = 1
-    d = _get("/acts/search", params)
-    d = _expect_dict(d, "wyniki wyszukiwania")
-    items = d.get("items") or []
-    total = d.get("totalCount")
-    if total is None:
-        total = d.get("count", len(items))
-    if not items:
-        try:
-            wszystkich = int(total)
-        except (TypeError, ValueError):
-            wszystkich = None
-        if wszystkich and wszystkich > 0:
-            # offset za końcem listy — to NIE jest zero trafień (kod 2, nie 1)
-            sys.exit(f"BŁĄD: offset {a.offset} jest za końcem listy — zapytanie ma {wszystkich} trafień. "
-                     f"Użyj --offset mniejszego niż {wszystkich}.")
-        if a.haslo:
-            _sprawdz_haslo(a.haslo)
-        # zero trafień = komunikat + kod wyjścia 1 (także z --json) — pusty JSON wyglądałby jak
-        # „sprawdzone, nic nie ma", a to tylko brak dopasowania TEJ frazy/filtrów
-        raise BrakWynikow(f"Brak wyników (totalCount={total}, offset {a.offset}) dla: fraza={a.fraza!r}, typ={a.typ!r}, "
-                          f"rok={a.rok!r}, wyd={a.wyd!r}, haslo={a.haslo!r}. To NIE dowodzi, że aktu nie ma — spróbuj "
-                          "krótszej frazy z tytułu, bez --typ/--rok, albo --haslo.")
-    if a.json:
-        print(json.dumps(d, ensure_ascii=False, indent=2)); return
+# Reguła wyszukiwarki /acts/search dla parametru `title` (zmierzona 2026-12-14 na 150 zapytaniach z roczników
+# 1925–2026: 150 zgodnych zbiorów, ta sama kolejność i stronicowanie; tryb zastępczy `szukaj` sprawdzony tego dnia
+# na 198 kolejnych zapytaniach z 15 roczników trzech epok — 198 zgodnych): z frazy znikają znaki * , . ; (bez spacji
+# w ich miejsce), reszta dzieli się po spacjach, a każdy człon — bez względu na wielkość liter, ale z polskimi
+# znakami — musi być podciągiem tytułu (także fragmentem wyrazu). Tytułu API nie zmienia.
+_SZUKAJ_USUN = str.maketrans("", "", "*,.;")
+
+
+def _pasuje_do_frazy(fraza, tytul):
+    """True, gdy tytuł aktu pasuje do frazy wg reguły wyszukiwarki API; brak frazy pasuje do każdego tytułu."""
+    tytul = (tytul or "").lower()
+    return all(czlon in tytul for czlon in (fraza or "").translate(_SZUKAJ_USUN).lower().split(" ") if czlon)
+
+
+def _rok_zastepczy(a):
+    """Rok, dla którego `szukaj` może zastąpić wyszukiwarkę listą rocznika, albo None. Lista /acts/{wyd}/{rok} nie ma
+    haseł (keywords) ani pola inForce, więc --haslo i --obowiazujace wykluczają tryb zastępczy."""
+    rok = (a.rok or "").strip()
+    if re.match(r"^[0-9]{4}$", rok) and not a.haslo and not a.obowiazujace:
+        return rok
+    return None
+
+
+def _szukaj_w_roczniku(a, rok):
+    """Tryb zastępczy `szukaj`: lista rocznika (/acts/DU/{rok}, potem /acts/MP/{rok}, albo tylko --wyd) przefiltrowana
+    lokalnie regułą wyszukiwarki. Zwraca (dopasowania w kolejności wyszukiwarki — DU przed MP, każdy wydawca
+    w kolejności swojej listy, źródła). 404 = brak aktów wydawcy w tym roku; awaria albo nieoczekiwana lub niepełna
+    odpowiedź którejkolwiek listy → VerificationUnknown (bez wyniku częściowego)."""
+    typ = (a.typ or "").lower()
+    dopasowania, zrodla = [], []
+    for wyd in ([a.wyd] if a.wyd else ["DU", "MP"]):
+        path = f"/acts/{wyd}/{rok}"
+        zrodla.append(path)
+        d = _get(path, soft=True)
+        if d is None:
+            continue
+        lista = d.get("items") if isinstance(d, dict) else None
+        if not isinstance(lista, list):
+            raise VerificationUnknown(f"nieoczekiwana odpowiedź API zamiast listy aktów {path}")
+        total = d.get("totalCount")
+        if isinstance(total, int) and total > len(lista):
+            raise VerificationUnknown(f"niepełna lista aktów {path} ({len(lista)} z {total})")
+        for it in lista:
+            if not isinstance(it, dict):
+                raise VerificationUnknown(f"nieoczekiwana pozycja na liście aktów {path}")
+            if typ and str(it.get("type") or "").lower() != typ:
+                continue
+            if _pasuje_do_frazy(a.fraza, it.get("title")):
+                dopasowania.append(it)
+    return dopasowania, zrodla
+
+
+def _offset_za_koncem(a, wszystkich):
+    # offset za końcem listy — to NIE jest zero trafień (kod 2, nie 1)
+    sys.exit(f"BŁĄD: offset {a.offset} jest za końcem listy — zapytanie ma {wszystkich} trafień. "
+             f"Użyj --offset mniejszego niż {wszystkich}.")
+
+
+def _wypisz_wyniki(a, total, items, dalej):
+    """Wydruk listy trafień `szukaj`; `dalej()` — akty o tytule równym frazie spoza strony (wołane tylko, gdy
+    strona nie mieści wszystkich trafień)."""
     print(f"Znaleziono: {total} (pokazuję {len(items)}, offset {a.offset})")
     try:
         pozostalo = int(total) - (a.offset + len(items))
@@ -4215,7 +4547,7 @@ def cmd_szukaj(a):
         print(f"UWAGA: to NIE wszystkie wyniki — pozostało {pozostalo}. Kolejna strona: "
               f"--offset {a.offset + len(items)} --limit {a.limit}; albo zwiększ --limit (np. 100). "
               "Akt bazowy bywa na końcu listy (API sortuje nowelizacje przed aktem bazowym).")
-        for n, it in _akty_bazowe_dalej(a, int(total), items):
+        for n, it in dalej():
             print(f"  → akt o tytule równym frazie jest dalej na liście (pozycja {n + 1} z {total}): "
                   f"{it.get('address', '')}  [{it.get('status', '')}]  {(it.get('title') or '').strip()[:120]}"
                   + (f"  ELI: {it['ELI']}" if it.get("ELI") else ""))
@@ -4228,6 +4560,129 @@ def cmd_szukaj(a):
         print()
 
 
+def _szukaj_zastepczo(a, blad):
+    """Wyszukiwarka /acts/search zawiodła (`blad`, np. ZaporaOdrzucila — zgłoszenie #26: 8.12.2026 przez ok. 2 godziny
+    każda fraza kończyła się „Request Rejected”, a tj/tekst/meta działały). Z --rok RRRR (bez --haslo
+    i --obowiazujace) szuka w liście rocznika i oznacza wynik jako ZASTĘPCZY; inaczej kod 2 z instrukcją."""
+    if isinstance(blad, ZaporaOdrzucila):
+        przyczyna = ("zapora api.sejm.gov.pl odrzuciła zapytanie do wyszukiwarki aktów (Request Rejected): "
+                     f"{blad.url or BASE + '/acts/search'}")
+    else:
+        przyczyna = f"wyszukiwarka aktów API ELI nie odpowiedziała poprawnie ({blad})"
+    rok = _rok_zastepczy(a)
+    if rok is None:
+        if a.rok and re.match(r"^[0-9]{4}$", a.rok.strip()):
+            przeszkadza = " i ".join(o for o, jest in (("--haslo", a.haslo), ("--obowiazujace", a.obowiazujace)) if jest)
+            krok1 = (f"usuń {przeszkadza} i zostaw --rok {a.rok.strip()} — lista aktów rocznika nie ma haseł "
+                     "przedmiotowych ani informacji, czy akt obowiązuje, więc z tą opcją narzędzie nie może jej użyć; "
+                     "bez niej przeszuka listę rocznika zamiast wyszukiwarki (wynik oznaczony jako zastępczy)")
+        else:
+            krok1 = ("podaj --rok RRRR (bez --haslo i --obowiazujace) — narzędzie przeszuka wtedy listę aktów "
+                     "rocznika zamiast wyszukiwarki (wynik oznaczony jako zastępczy)"
+                     + (f"; podany --rok {a.rok!r} nie jest czterocyfrowym rokiem" if a.rok else ""))
+        sys.exit(f"BŁĄD: {przyczyna}.\n"
+                 "Wyszukiwanie po tytule jest teraz niedostępne — to NIE jest brak aktów, wynik jest nieznany.\n"
+                 "Co zrobić:\n"
+                 f"  1) {krok1};\n"
+                 "  2) ustal sygnaturę w wyszukiwarce ISAP (https://isap.sejm.gov.pl) i użyj: tj <sygnatura> "
+                 "albo meta <sygnatura>.")
+    try:
+        dopasowania, zrodla = _szukaj_w_roczniku(a, rok)
+    except VerificationUnknown as e:
+        sys.exit(f"BŁĄD: {przyczyna}, a tryb zastępczy — lista aktów rocznika {rok} — też zawiódł ({e}). "
+                 "Wynik jest NIEZNANY — to nie jest brak aktów. Spróbuj później albo ustal sygnaturę w wyszukiwarce "
+                 "ISAP (https://isap.sejm.gov.pl) i użyj: tj <sygnatura> albo meta <sygnatura>.")
+    start = max(a.offset, 0)
+    items = dopasowania[start:start + max(a.limit, 0)]
+    total = len(dopasowania)
+    if not items:
+        if total:
+            _offset_za_koncem(a, total)
+        raise BrakWynikow(f"Brak wyników (WYNIK ZASTĘPCZY z listy aktów rocznika {rok}: {', '.join(zrodla)}; "
+                          f"wyszukiwarka była niedostępna — {przyczyna}) dla: fraza={a.fraza!r}, typ={a.typ!r}, "
+                          f"rok={a.rok!r}, wyd={a.wyd!r}. Lista rocznika przefiltrowana regułą wyszukiwarki nie ma "
+                          "żadnego pasującego tytułu. To NIE dowodzi, że aktu nie ma — spróbuj krótszej frazy z tytułu "
+                          "albo bez --typ.")
+    uwaga = (f"UWAGA: {przyczyna}. WYNIK ZASTĘPCZY: tytuły aktów z listy rocznika {rok} ({', '.join(zrodla)}) "
+             "przefiltrowano lokalnie tą samą regułą co wyszukiwarka (każdy wyraz frazy jako fragment tytułu, wielkość "
+             "liter bez znaczenia).")
+    if a.json:
+        print(uwaga, file=sys.stderr)
+        print(json.dumps({"count": len(items), "offset": a.offset, "totalCount": total, "items": items,
+                          "trybZastepczy": {"powod": str(blad), "zrodlo": zrodla}},
+                         ensure_ascii=False, indent=2))
+        return
+    print(uwaga)
+    _wypisz_wyniki(a, total, items,
+                   lambda: [] if not a.fraza or a.offset else _tytul_rowny_frazie(a.fraza, dopasowania, items))
+
+
+def cmd_szukaj(a):
+    # sam filtr (np. --wyd MP --rok 2026) API przyjmuje — odmowa była zbędna (audyt 2026-08, „eli × zero-results")
+    if not (a.fraza or a.haslo or a.typ or a.rok or a.wyd):
+        sys.exit("Podaj frazę tytułu (np. szukaj \"Kodeks cywilny\"), --haslo albo filtr (--typ, --rok, --wyd).")
+    params = {"title": a.fraza, "limit": a.limit, "offset": a.offset, "type": a.typ,
+              "year": a.rok, "publisher": a.wyd, "keyword": a.haslo}
+    if a.obowiazujace:
+        params["inForce"] = 1
+    try:
+        d = _get("/acts/search", params, soft=True)
+        if d is None:
+            raise VerificationUnknown(f"HTTP 404: {BASE}/acts/search")
+        if not isinstance(d, dict):
+            raise VerificationUnknown("nieoczekiwana odpowiedź API zamiast wyników wyszukiwania")
+    except VerificationUnknown as e:
+        _szukaj_zastepczo(a, e)
+        return
+    items = d.get("items") or []
+    total = d.get("totalCount")
+    if total is None:
+        total = d.get("count", len(items))
+    if not items:
+        try:
+            wszystkich = int(total)
+        except (TypeError, ValueError):
+            wszystkich = None
+        if wszystkich and wszystkich > 0:
+            _offset_za_koncem(a, wszystkich)
+        if a.haslo:
+            _sprawdz_haslo(a.haslo)
+        # zero trafień = komunikat + kod wyjścia 1 (także z --json) — pusty JSON wyglądałby jak
+        # „sprawdzone, nic nie ma", a to tylko brak dopasowania TEJ frazy/filtrów
+        raise BrakWynikow(f"Brak wyników (totalCount={total}, offset {a.offset}) dla: fraza={a.fraza!r}, typ={a.typ!r}, "
+                          f"rok={a.rok!r}, wyd={a.wyd!r}, haslo={a.haslo!r}. To NIE dowodzi, że aktu nie ma — spróbuj "
+                          "krótszej frazy z tytułu, bez --typ/--rok, albo --haslo.")
+    if a.json:
+        print(json.dumps(d, ensure_ascii=False, indent=2)); return
+    _wypisz_wyniki(a, total, items, lambda: _akty_bazowe_dalej(a, int(total), items))
+
+
+def _rozbiezny_adres(d):
+    """UWAGA (tekst) albo None: pole displayAddress podaje inny numer zeszytu albo inną pozycję niż adres ISAP
+    (`address`). Pełny skan API (2026-12, 165 135 aktów): 21 takich aktów, np. WDU19230920728 = Dz.U. 1923 nr 92
+    poz. 728, a displayAddress „Dz.U. 1923 nr 23 poz. 728”. Liczby z displayAddress bierze się PO czterocyfrowym
+    roku: ostatnia to pozycja, a numer zeszytu tylko wtedy, gdy liczb jest dokładnie dwie — zapisy w rodzaju
+    „nr 1 0 poz. 60” albo „nr poz. 114” (46 aktów z tymi samymi liczbami co adres ISAP) nie dają ostrzeżenia."""
+    adres = str(d.get("address") or "")
+    m = re.match(r"^W(DU|MP)(\d{4})(\d{3})(\d{4})$", adres)
+    rok = re.search(r"(?<!\d)\d{4}(?!\d)", str(d.get("displayAddress") or ""))
+    if not (m and rok):
+        return None
+    liczby = [int(x) for x in re.findall(r"\d+", rok.string[rok.end():])]
+    if not liczby:
+        return None
+    nr_isap, poz_isap = int(m.group(3)), int(m.group(4))
+    poz = liczby[-1]
+    nr = liczby[0] if len(liczby) == 2 else None
+    if poz == poz_isap and (nr is None or nr == nr_isap):
+        return None
+    podaje = (f"nr {nr} poz. {poz}" if nr is not None else f"poz. {poz}")
+    eli_id = d.get("ELI")
+    return (f"UWAGA: pole „Adres” (displayAddress z API) podaje {podaje}, a adres ISAP tego aktu ({adres}) — "
+            f"nr {nr_isap} poz. {poz_isap}" + (f" (ELI: {eli_id})" if eli_id else "") + ". Nie ustalono, która "
+            "wartość jest poprawna; akt wskazano po ELI, a nie po polu „Adres”.")
+
+
 def cmd_meta(a):
     path, label = act_path(a.sygnatura, getattr(a, "strict", False))
     d = _get(path)
@@ -4237,8 +4692,14 @@ def cmd_meta(a):
     print(f"Akt: {label}")
     print(f"  Tytuł:   {d.get('title','').strip()}")
     print(f"  Adres:   {d.get('displayAddress','')}")
+    rozbiezny = _rozbiezny_adres(d)
+    if rozbiezny:
+        print(f"  {rozbiezny}")
     if _cytat(d):
-        print(f"  Cytat:   {_cytat(d)}   (urzędowa forma w piśmie)")
+        # cytat powstaje z pola displayAddress — przy rozbieżności z adresem ISAP nie jest formą urzędową
+        print(f"  Cytat:   {_cytat(d)}   "
+              + ("(zbudowany z pola „Adres” — NIEPEWNY, patrz UWAGA wyżej; numer sprawdź w urzędowym PDF)" if rozbiezny
+                 else "(urzędowa forma w piśmie)"))
     print(f"  Typ:     {d.get('type','')}")
     print(f"  Status:  {d.get('status','')}  (inForce={d.get('inForce','')})")
     try:
@@ -4664,6 +5125,9 @@ _OPIS_OBSZARU = {
                  "jednostek może być sklejona albo przestawiona",
     "notka": "strona z notką na marginesie, której nie dało się odciąć od treści{gdzie} — słowa notki („{opis}…”) mogą być "
              "wtrącone w tekst przepisu albo przypisu",
+    "znak": "strona ze znakiem wodnym „www.rcl.gov.pl”, którego nie dało się wyłączyć z odczytu{gdzie} — wiersze strony mogą "
+            "być przestawione (numery punktów oderwane od treści, przypis wklejony w przepis), a okruchy napisu mogą zostać "
+            "w tekście; powód: {opis}",
 }
 
 

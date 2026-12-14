@@ -3254,6 +3254,322 @@ class TestSzukajFiltrHasloAktBazowy(unittest.TestCase):
         self.assertNotIn("DU/1997/557", out.getvalue())          # k.k.w. ma inny tytuł
 
 
+class TestZaporaSzukajTrybZastepczy202612(unittest.TestCase):
+    """Zgłoszenie #26: 8.12.2026 zapora odrzucała każde `szukaj` („Request Rejected”), a komunikat radził ponowić
+    i użyć `tekst --fragment`. Teraz: z --rok RRRR wynik zastępczy z listy rocznika (ta sama reguła co wyszukiwarka),
+    bez --rok kod 2 z instrukcją. Do tego ostrzeżenie `meta` o displayAddress rozbieżnym z adresem ISAP."""
+
+    ZAPORA = eli.ZaporaOdrzucila("zapora api.sejm.gov.pl odrzuciła żądanie: https://api.sejm.gov.pl/eli/acts/search?"
+                                 "title=Prawo", "https://api.sejm.gov.pl/eli/acts/search?title=Prawo")
+    DU = {"count": 4, "totalCount": 4, "items": [
+        {"address": "WDU20260000010", "ELI": "DU/2026/10", "type": "Ustawa", "status": "obowiązujący",
+         "title": "Ustawa z dnia 9 stycznia 2026 r. o zmianie ustawy - Prawo oświatowe"},
+        {"address": "WDU20260000005", "ELI": "DU/2026/5", "type": "Rozporządzenie", "status": "obowiązujący",
+         "title": "Rozporządzenie Ministra Edukacji z dnia 2 stycznia 2026 r. w sprawie oceniania"},
+        {"address": "WDU20260000003", "ELI": "DU/2026/3", "type": "Ustawa", "status": "akt posiada tekst jednolity",
+         "title": "Ustawa z dnia 2 stycznia 2026 r. - Prawo oświatowe"},
+        {"address": "WDU20260000001", "ELI": "DU/2026/1", "type": "Obwieszczenie", "status": "akt jednorazowy",
+         "title": "Obwieszczenie w sprawie Dz.U. z 2025 r."}]}
+    MP = {"count": 1, "totalCount": 1, "items": [
+        {"address": "WMP20260000007", "ELI": "MP/2026/7", "type": "Obwieszczenie", "status": "akt jednorazowy",
+         "title": "Obwieszczenie Ministra Edukacji w sprawie ustawy - Prawo oświatowe"}]}
+
+    def _fake(self, szukaj=None, listy=None):
+        """_get bez sieci: /acts/search rzuca `szukaj` (wyjątek) albo go zwraca; listy rocznika ze słownika
+        (brak klucza = 404 → None; wyjątek w słowniku = awaria). Zwraca (fake, wolania)."""
+        szukaj = self.ZAPORA if szukaj is None else szukaj
+        listy = {"/acts/DU/2026": self.DU, "/acts/MP/2026": self.MP} if listy is None else listy
+        wolania = []
+
+        def fake(path, params=None, soft=False):
+            wolania.append(path)
+            odp = szukaj if path == "/acts/search" else listy.get(path)
+            if isinstance(odp, Exception):
+                raise odp
+            return odp
+        return fake, wolania
+
+    def _adresy(self, out):
+        return re.findall(r"^  (W(?:DU|MP)\d{11})  \[", out, re.M)
+
+    def test_zapora_bez_roku_kod_2_z_instrukcja(self):
+        fake, wolania = self._fake()
+        kod, out, err = _kod(["szukaj", "Prawo oświatowe"], fake)
+        self.assertEqual(kod, 2)
+        self.assertEqual(out, "")
+        for fraza in ("Request Rejected", "acts/search?title=Prawo", "NIE jest brak aktów", "--rok RRRR",
+                      "https://isap.sejm.gov.pl", "tj <sygnatura>", "meta <sygnatura>"):
+            self.assertIn(fraza, err)
+        self.assertNotIn("--fragment", err)
+        self.assertEqual(wolania, ["/acts/search"])
+
+    def test_zapora_z_rokiem_daje_wynik_zastepczy_oznaczony(self):
+        fake, wolania = self._fake()
+        kod, out, err = _kod(["szukaj", "Prawo oświatowe", "--rok", "2026"], fake)
+        self.assertEqual(kod, 0, err)
+        pierwsza = out.splitlines()[0]
+        self.assertTrue(pierwsza.startswith("UWAGA: "), pierwsza)
+        for fraza in ("Request Rejected", "WYNIK ZASTĘPCZY", "listy rocznika 2026", "/acts/DU/2026, /acts/MP/2026"):
+            self.assertIn(fraza, pierwsza)
+        self.assertIn("Znaleziono: 3 (pokazuję 3, offset 0)", out)
+        # kolejność wyszukiwarki: DU przed MP, każdy w kolejności listy rocznika
+        self.assertEqual(self._adresy(out), ["WDU20260000010", "WDU20260000003", "WMP20260000007"])
+        self.assertEqual(wolania, ["/acts/search", "/acts/DU/2026", "/acts/MP/2026"])
+
+    def test_json_ma_tryb_zastepczy_a_uwaga_na_stderr(self):
+        import json
+        fake, _ = self._fake()
+        kod, out, err = _kod(["szukaj", "Prawo oświatowe", "--rok", "2026", "--json"], fake)
+        self.assertEqual(kod, 0, err)
+        d = json.loads(out)
+        self.assertEqual((d["count"], d["offset"], d["totalCount"]), (3, 0, 3))
+        self.assertEqual([it["ELI"] for it in d["items"]], ["DU/2026/10", "DU/2026/3", "MP/2026/7"])
+        self.assertEqual(d["trybZastepczy"]["zrodlo"], ["/acts/DU/2026", "/acts/MP/2026"])
+        self.assertIn("zapora api.sejm.gov.pl odrzuciła żądanie", d["trybZastepczy"]["powod"])
+        self.assertIn("UWAGA: ", err)
+        self.assertIn("WYNIK ZASTĘPCZY", err)
+
+    def test_haslo_albo_obowiazujace_wyklucza_tryb_zastepczy(self):
+        for opcja in (["--haslo", "oświata"], ["--obowiazujace"]):
+            with self.subTest(opcja=opcja):
+                fake, wolania = self._fake()
+                kod, out, err = _kod(["szukaj", "Prawo oświatowe", "--rok", "2026"] + opcja, fake)
+                self.assertEqual(kod, 2)
+                self.assertEqual(out, "")
+                self.assertIn(f"usuń {opcja[0]} i zostaw --rok 2026", err)
+                self.assertIn("https://isap.sejm.gov.pl", err)
+                self.assertNotIn("--fragment", err)
+                self.assertEqual(wolania, ["/acts/search"])
+
+    def test_rok_nie_czterocyfrowy_wyklucza_tryb_zastepczy(self):
+        fake, wolania = self._fake()
+        kod, _, err = _kod(["szukaj", "Prawo oświatowe", "--rok", "26"], fake)
+        self.assertEqual(kod, 2)
+        self.assertIn("nie jest czterocyfrowym rokiem", err)
+        self.assertEqual(wolania, ["/acts/search"])
+
+    def test_awaria_takze_listy_rocznika_kod_2_z_oboma_bledami(self):
+        for zla in (eli.VerificationUnknown("HTTP 503: https://api.sejm.gov.pl/eli/acts/MP/2026"),
+                    "<html>Service unavailable</html>", {"error": "x"},
+                    {"totalCount": 5, "items": []}):                   # niepełna lista
+            with self.subTest(zla=zla):
+                fake, _ = self._fake(listy={"/acts/DU/2026": self.DU, "/acts/MP/2026": zla})
+                kod, out, err = _kod(["szukaj", "Prawo oświatowe", "--rok", "2026"], fake)
+                self.assertEqual(kod, 2)
+                self.assertEqual(out, "")                      # bez wyniku częściowego z DU
+                self.assertIn("Request Rejected", err)
+                self.assertIn("lista aktów rocznika 2026", err)
+                self.assertIn("/acts/MP/2026", err)
+                self.assertIn("NIEZNANY", err)
+
+    def test_404_jednego_wydawcy_to_pusta_lista(self):
+        fake, _ = self._fake(listy={"/acts/DU/2026": self.DU})
+        kod, out, err = _kod(["szukaj", "Prawo oświatowe", "--rok", "2026"], fake)
+        self.assertEqual(kod, 0, err)
+        self.assertEqual(self._adresy(out), ["WDU20260000010", "WDU20260000003"])
+        self.assertIn("/acts/DU/2026, /acts/MP/2026", out.splitlines()[0])
+
+    def test_wyd_ogranicza_do_jednej_listy(self):
+        fake, wolania = self._fake()
+        kod, out, _ = _kod(["szukaj", "Prawo oświatowe", "--rok", "2026", "--wyd", "MP"], fake)
+        self.assertEqual(kod, 0)
+        self.assertEqual(self._adresy(out), ["WMP20260000007"])
+        self.assertEqual(wolania, ["/acts/search", "/acts/MP/2026"])
+
+    def test_zero_dopasowan_to_kod_1(self):
+        fake, _ = self._fake()
+        kod, out, err = _kod(["szukaj", "Kodeks pracy", "--rok", "2026"], fake)
+        self.assertEqual(kod, 1)
+        self.assertEqual(out, "")
+        self.assertIn("Brak wyników", err)
+        self.assertIn("WYNIK ZASTĘPCZY", err)
+
+    def test_offset_za_koncem_to_kod_2(self):
+        fake, _ = self._fake()
+        kod, out, err = _kod(["szukaj", "Prawo oświatowe", "--rok", "2026", "--offset", "3"], fake)
+        self.assertEqual(kod, 2)
+        self.assertIn("za końcem listy — zapytanie ma 3 trafień", err)
+
+    def test_regula_dopasowania_jak_wyszukiwarka(self):
+        t = "Ustawa z dnia 14 grudnia 2016 r. - Prawo oświatowe"
+        for fraza in ("Prawo oświatowe", "oświatowe prawo", "PRAWO OŚWIATOWE", "prawo   oświatowe", "rawo świat",
+                      "Prawo* oświatowe.", "o;świat", "2016 r.", "", None):
+            with self.subTest(fraza=fraza):
+                self.assertTrue(eli._pasuje_do_frazy(fraza, t))
+        for fraza in ("prawo oswiatowe", "Prawo,oświatowe", "Prawo oświatowe 2017", "Prawo-oświatowe"):
+            with self.subTest(fraza=fraza):
+                self.assertFalse(eli._pasuje_do_frazy(fraza, t))
+        # znaki usuwa się tylko z frazy, nie z tytułu
+        self.assertFalse(eli._pasuje_do_frazy("Dz.U.", "Obwieszczenie w sprawie Dz.U. z 2025 r."))
+        self.assertTrue(eli._pasuje_do_frazy("Dz U", "Obwieszczenie w sprawie Dz.U. z 2025 r."))
+        self.assertFalse(eli._pasuje_do_frazy("x", None))
+
+    def test_typ_bez_wzgledu_na_wielkosc_liter(self):
+        fake, _ = self._fake()
+        for typ in ("ustawa", "USTAWA", "Ustawa"):
+            with self.subTest(typ=typ):
+                kod, out, _ = _kod(["szukaj", "Prawo", "--rok", "2026", "--typ", typ], fake)
+                self.assertEqual(kod, 0)
+                self.assertEqual(self._adresy(out), ["WDU20260000010", "WDU20260000003"])
+        kod, _, err = _kod(["szukaj", "Prawo", "--rok", "2026", "--typ", "Ustaw"], fake)
+        self.assertEqual(kod, 1, err)
+
+    def test_bez_frazy_wszystkie_akty_rocznika(self):
+        fake, _ = self._fake()
+        kod, out, _ = _kod(["szukaj", "--rok", "2026"], fake)
+        self.assertEqual(kod, 0)
+        self.assertIn("Znaleziono: 5", out)
+
+    def test_stronicowanie_i_akt_bazowy_bez_drugiego_zapytania(self):
+        fake, wolania = self._fake()
+        kod, out, err = _kod(["szukaj", "Prawo oświatowe", "--rok", "2026", "--limit", "1"], fake)
+        self.assertEqual(kod, 0, err)
+        self.assertIn("Znaleziono: 3 (pokazuję 1, offset 0)", out)
+        self.assertIn("pozostało 2", out)
+        self.assertIn("--offset 1 --limit 1", out)
+        self.assertIn("jest dalej na liście (pozycja 2 z 3): WDU20260000003", out)
+        self.assertEqual(self._adresy(out), ["WDU20260000010"])
+        self.assertEqual(wolania.count("/acts/search"), 1)
+        kod, out, _ = _kod(["szukaj", "Prawo oświatowe", "--rok", "2026", "--limit", "1", "--offset", "2"], fake)
+        self.assertEqual(kod, 0)
+        self.assertIn("Znaleziono: 3 (pokazuję 1, offset 2)", out)
+        self.assertEqual(self._adresy(out), ["WMP20260000007"])
+        self.assertNotIn("pozostało", out)
+
+    def test_inna_awaria_wyszukiwarki_tez_uruchamia_tryb_zastepczy(self):
+        for awaria, slowo in ((eli.VerificationUnknown("HTTP 503: https://api.sejm.gov.pl/eli/acts/search"), "HTTP 503"),
+                              (eli.VerificationUnknown("błąd sieci: timeout"), "błąd sieci"),
+                              ("<html>nie JSON</html>", "nieoczekiwana odpowiedź"),
+                              ([], "nieoczekiwana odpowiedź")):
+            with self.subTest(awaria=awaria):
+                fake, wolania = self._fake(szukaj=awaria)
+                kod, out, err = _kod(["szukaj", "Prawo oświatowe", "--rok", "2026"], fake)
+                self.assertEqual(kod, 0, err)
+                self.assertIn(slowo, out.splitlines()[0])
+                self.assertIn("WYNIK ZASTĘPCZY", out.splitlines()[0])
+                self.assertNotIn("Request Rejected", out)
+                self.assertEqual(wolania.count("/acts/search"), 1)
+        # 404 wyszukiwarki (soft → None) to też awaria, nie „brak wyników”
+        kod, _, err = _kod(["szukaj", "Prawo oświatowe"], lambda path, params=None, soft=False: None)
+        self.assertEqual(kod, 2)
+        self.assertIn("HTTP 404", err)
+
+    def test_dzialajaca_wyszukiwarka_bez_zmian(self):
+        odp = {"count": 1, "totalCount": 1, "offset": 0, "items": [self.DU["items"][2]]}
+        wolania = []
+
+        def fake(path, params=None, soft=False):
+            wolania.append((path, soft))
+            return odp
+        kod, out, _ = _kod(["szukaj", "Prawo oświatowe", "--rok", "2026"], fake)
+        self.assertEqual(kod, 0)
+        self.assertTrue(out.startswith("Znaleziono: 1 (pokazuję 1, offset 0)\n"), out)
+        self.assertNotIn("ZASTĘPCZY", out)
+        self.assertEqual(wolania, [("/acts/search", True)])
+
+    def test_komunikat_zapory_bez_fragmentu_i_ponawiania(self):
+        strona = b"<html><head><title>Request Rejected</title></head><body>The requested URL was rejected.</body></html>"
+        otwarcia = []
+
+        def otworz(req, timeout=None):
+            otwarcia.append(req.full_url)
+            return _Response(strona, "text/html")
+        with mock.patch.dict(eli._CACHE, clear=True), mock.patch.object(eli._opener, "open", side_effect=otworz), \
+                mock.patch.object(eli.time, "sleep") as spi:
+            kod, out, err = _kod(["meta", "DU", "2026", "1"])
+            self.assertEqual(kod, 2)
+            for fraza in ("Request Rejected", "https://api.sejm.gov.pl/eli/acts/DU/2026/1",
+                          "blokada po stronie serwera Sejmu, a nie brak danych", "spróbuj później"):
+                self.assertIn(fraza, err)
+            self.assertNotIn("--fragment", err)
+            self.assertNotIn("Spróbuj ponownie", err)
+            self.assertEqual(len(otwarcia), 1)                 # zapory się nie ponawia
+            spi.assert_not_called()
+            with self.assertRaises(eli.ZaporaOdrzucila) as caught:
+                eli._get("/acts/search", {"title": "Prawo"}, soft=True)
+        self.assertIsInstance(caught.exception, eli.VerificationUnknown)
+        self.assertEqual(caught.exception.url, "https://api.sejm.gov.pl/eli/acts/search?title=Prawo")
+
+    # adres ISAP → displayAddress; pełny skan API 2026-12: 21 rozbieżnych, 46 z samym nietypowym zapisem
+    ROZBIEZNE = [
+        ("WDU19190940507", "Dz.U. 1919 nr 940 poz. 507"), ("WDU19190930452", "Dz.U. 1919 nr 83 poz. 452"),
+        ("WDU19190150203", "Dz.Pr.P.P. 1919 nr 145 poz. 203"), ("WDU19230920728", "Dz.U. 1923 nr 23 poz. 728"),
+        ("WDU19230910717", "Dz.U. 1923 nr 92 poz. 717"), ("WDU19230710555", "Dz.U. 1923 nr 70 poz. 555"),
+        ("WDU19230620459", "Dz.U. 1923 nr 61 poz. 459"), ("WDU19241181071", "Dz.U. 1924 nr 118 poz. 1971"),
+        ("WDU19261170681", "Dz.U. 1926 nr 11 poz. 681"), ("WDU19261110649", "Dz.U. 1926 nr 11 poz. 649"),
+        ("WDU19260810449", "Dz.U. 1926 nr 80 poz. 449"), ("WDU19280940833", "Dz.U. 1928 nr 93 poz. 833"),
+        ("WDU19280470460", "Dz.U. 1928 nr 46 poz. 460"), ("WDU19321010862", "Dz.U. 1932 nr 101 poz. 863"),
+        ("WDU19340450394", "Dz.U. 1934 nr 35 poz. 394"), ("WDU19370220140", "Dz.U. 1937 nr 2 poz. 140"),
+        ("WMP19640710333", "M.P. 1964 nr 70 poz. 333"), ("WMP19930480462", "M.P. 1993 nr 462 poz. 462"),
+        ("WMP19940080062", "M.P. 1994 nr 7 poz. 62"), ("WMP19960650599", "M.P. 1996 nr 65 poz. 655"),
+        ("WMP19970250241", "M.P. 1997 nr 25 poz. 142")]
+    ZGODNE = [
+        ("WDU19190860468", "Dz.U. 1919 nr n86 poz. 468"), ("WDU19200210115", "Dz.U. 1920 nr 21 poz.115"),
+        ("WDU19210710480", "Dz.U. 1921 nr 71 poz . 480"), ("WDU19251090781", "Dz.U. 1925 Nr 109, poz. 781"),
+        ("WDU19261010584", "Dz.U. 1926 nr 101 nr 584"), ("WDU19271090924", "Dz.U. 1927 nr 109 po. 924"),
+        ("WDU19290700532", "Dz.U. 1929 nrr 70 poz. 532"), ("WDU19290100081", "Dz.U. 1929 nr 10 p oz. 81"),
+        ("WDU19320740664", "Dz.U. 1932 poz. 74 poz. 664"), ("WDU19340480438", "Dz.U. 1934 n 48 poz. 438"),
+        ("WDU19910650285", "Dz.U. 1991 nr 65 poz.. 285"), ("WDU19930250114", "Dz.U. 1993 nr poz. 114"),
+        ("WDU19940720318", "Dz.U. 1994 poz. 72 poz. 318"), ("WDU19960100060", "Dz.U. 1996 nr 1 0 poz. 60"),
+        ("WDU19970800505", "Dz.U. 1997 nr 80. poz. 505"), ("WMP19890230178", "M.P. 1989 r nr 23 poz.178"),
+        ("WMP19930230235", "M.P. 1993 nr poz. 235"), ("WMP19950020020", "M.P. 1995 NR 2 POZ. 20"),
+        ("WMP19960600557", "M.P. 1996 nr 60 ń poz. 557"), ("WMP19970110081", "M.P. 1997 poz. 11 poz. 81"),
+        ("WDU20240000018", "Dz.U. 2024 poz. 18"), ("WMP20000220469", "M.P. 2000 nr 22 poz. 469"),
+        ("WDU19640160093", "Dz.U. 1964 nr 16 poz. 93")]
+
+    def test_display_address_rozbiezny_z_adresem_isap(self):
+        for adres, display in self.ROZBIEZNE:
+            with self.subTest(adres=adres):
+                self.assertIsNotNone(eli._rozbiezny_adres({"address": adres, "displayAddress": display}))
+        for adres, display in self.ZGODNE:
+            with self.subTest(adres=adres):
+                self.assertIsNone(eli._rozbiezny_adres({"address": adres, "displayAddress": display}))
+        # inny kształt adresu albo brak pól — bez ostrzeżenia
+        for d in ({"address": "DU/1923/728", "displayAddress": "Dz.U. 1923 nr 23 poz. 728"}, {"address": "WDU19230920728"},
+                  {}, {"address": "WDU19230920728", "displayAddress": "Dz.U. 1923"}):
+            with self.subTest(d=d):
+                self.assertIsNone(eli._rozbiezny_adres(d))
+        u = eli._rozbiezny_adres({"address": "WDU19230920728", "displayAddress": "Dz.U. 1923 nr 23 poz. 728",
+                                  "ELI": "DU/1923/728"})
+        self.assertIn("podaje nr 23 poz. 728", u)
+        self.assertIn("(WDU19230920728) — nr 92 poz. 728 (ELI: DU/1923/728)", u)
+        self.assertIn("Nie ustalono, która wartość jest poprawna", u)
+        u = eli._rozbiezny_adres({"address": "WDU19960100060", "displayAddress": "Dz.U. 1996 nr 1 0 poz. 61"})
+        self.assertIn("podaje poz. 61", u)                    # trzy liczby — numeru zeszytu się nie porównuje
+
+    def test_meta_wypisuje_uwage_pod_adresem_a_json_bez_zmian(self):
+        import json
+        d = {"address": "WDU19230920728", "displayAddress": "Dz.U. 1923 nr 23 poz. 728", "ELI": "DU/1923/728",
+             "title": "Rozporządzenie testowe.", "type": "Rozporządzenie", "status": "obowiązujący"}
+
+        def fake(path, params=None, soft=False):
+            return d if path in ("/acts/WDU19230920728", "/acts/DU/1923/728") else {}
+        for js in (False, True):
+            with self.subTest(json=js), mock.patch.dict(eli._CACHE, clear=True):
+                kod, out, err = _kod(["meta", "WDU19230920728"] + (["--json"] if js else []), fake)
+                self.assertEqual(kod, 0, err)
+                if js:
+                    self.assertEqual(json.loads(out), d)
+                    self.assertNotIn("UWAGA", out + err)
+                else:
+                    linie = out.splitlines()
+                    i = next(n for n, l in enumerate(linie) if l.startswith("  Adres:"))
+                    self.assertTrue(linie[i + 1].startswith("  UWAGA: pole „Adres” (displayAddress z API) podaje nr 23"),
+                                    linie[i + 1])
+                    # cytat zbudowany z rozbieżnego displayAddress nie jest „formą urzędową”
+                    self.assertEqual(linie[i + 2], "  Cytat:   Dz. U. z 1923 r. Nr 23, poz. 728   (zbudowany z pola "
+                                     "„Adres” — NIEPEWNY, patrz UWAGA wyżej; numer sprawdź w urzędowym PDF)")
+                    self.assertNotIn("urzędowa forma w piśmie", out)
+        d2 = dict(d, address="WDU19640160093", displayAddress="Dz.U. 1964 nr 16 poz. 93", ELI="DU/1964/93")
+        fake2 = lambda path, params=None, soft=False: d2 if path in ("/acts/WDU19640160093", "/acts/DU/1964/93") else {}
+        with mock.patch.dict(eli._CACHE, clear=True):
+            kod, out, _ = _kod(["meta", "WDU19640160093"], fake2)
+        self.assertEqual(kod, 0)
+        self.assertNotIn("UWAGA: pole „Adres”", out)
+        self.assertIn("  Cytat:   Dz. U. z 1964 r. Nr 16, poz. 93   (urzędowa forma w piśmie)", out)
+        self.assertNotIn("NIEPEWNY", out)
+
+
 # treść aktów zmieniających i wyroków TK (wycinki z urzędowych tekstów pobranych 2026-11-13)
 ZM_KPK = ("Dz. U. 2026 poz. 901\nUSTAWA\nz dnia 11 czerwca 2026 r.\n"
           "Art. 1. W ustawie z dnia 6 czerwca 1997 r. – Kodeks postępowania karnego (Dz. U. z 2026 r. poz. 490, 421, 638, "
@@ -4849,6 +5165,361 @@ class TestDrobne202611d(unittest.TestCase):
         _, marg, info = eli._pdf_margines(eli._pdf_slowa(_bbox([(595.32, 841.92, tresc + notka)])))
         self.assertIn(0, marg)
         self.assertNotIn("nieprzyciete", info)
+
+
+class TestUkosnyZnakWodny202612(unittest.TestCase):
+    """Ukośny znak wodny „www.rcl.gov.pl" (PDF aktów ogłoszonych 2012–2016): okruchy z `-bbox` o ogromnym polu znikają
+    z tekstu `-layout` i ze słów strony. Pola okruchów jak w M.P. 2013 poz. 200 (14.12.2026, poppler 26.10)."""
+
+    # (x0, y0, słowo, x1, y1) — format `_bbox`; „ww" zaczyna się na x < 0
+    OKRUCHY = [(-35.74, 634.7, "ww", 190.07, 787.75), (71.43, 528.7, "w.", 297.24, 634.7),
+               (145.65, 416.88, "rcl", 379.69, 528.7), (223.95, 269.55, ".go", 458.07, 416.88),
+               (327.1, 128.2, "v.p", 557.1, 269.6), (426.1, 104.6, "l", 598.3, 128.2)]
+    TRESC = [(110.0, 104.0, "DZIENNIK", 190.0, 117.0), (169.16, 290.54, "w", 176.38, 303.87),
+             (158.1, 361.4, "o", 163.1, 374.5), (134.07, 314.06, "r.", 142.27, 332.46),     # „r." 8,2 × 18,4 pt (nagłówek)
+             (51.0, 450.0, "Wartość", 90.0, 463.0)]
+
+    @staticmethod
+    def _krotki(slowa):
+        return [(x0, y0, x1, y1, t) for x0, y0, t, x1, y1 in slowa]
+
+    LAYOUT = ("                      DZIENNIK URZĘDOWY RZECZYPOSPOLITEJ POLSKIEJ                         l\n"
+              "                                         .go\n"
+              "                                    Warszawa, dnia 8 kwietnia 2013 r.\n"
+              "\n"
+              "                                                       Poz. 200\n"
+              "\n\n\n\n"
+              "                                            v.p\n"
+              "                                            UCHWAŁA\n"
+              "    Nie zmienił swej linii duszpasterskiej mimo licznych represji. Jego odwaga,\n"
+              "zaufanie duchowieństwu i wiernym, stworzenie atmosfery wspólnej odpowiedzialności za zadania duszpaster-\n"
+              "\n\n\n\n"
+              "    w.\n"
+              "skie, zorganizowanie systemu pomocy finansowej.\n"
+              "\n\n\n\n"
+              "      rcl\n"
+              "    Dla wielu osób był niekwestionowanym autorytetem.\n"
+              "\n\n\n\n"
+              "ww\n")
+    OCZEKIWANY = ("                      DZIENNIK URZĘDOWY RZECZYPOSPOLITEJ POLSKIEJ\n"
+                  "                                    Warszawa, dnia 8 kwietnia 2013 r.\n"
+                  "\n"
+                  "                                                       Poz. 200\n"
+                  "                                            UCHWAŁA\n"
+                  "    Nie zmienił swej linii duszpasterskiej mimo licznych represji. Jego odwaga,\n"
+                  "zaufanie duchowieństwu i wiernym, stworzenie atmosfery wspólnej odpowiedzialności za zadania duszpaster-\n"
+                  "skie, zorganizowanie systemu pomocy finansowej.\n"
+                  "    Dla wielu osób był niekwestionowanym autorytetem.\n")
+
+    def test_okruchy_w_kolejnosci_napisu(self):
+        okruchy = eli._pdf_okruchy_znaku(self._krotki(self.TRESC + self.OKRUCHY))
+        self.assertEqual([o[4] for o in okruchy], ["ww", "w.", "rcl", ".go", "v.p", "l"])
+        # zwykłe „w", „o", „r." (także pogrubiony nagłówek 18,4 pt) nie są okruchami — strona bez znaku
+        self.assertEqual(eli._pdf_okruchy_znaku(self._krotki(self.TRESC)), [])
+        # odbicie strony (napis w drugą stronę, np. strona obrócona) — ta sama kolejność napisu
+        odbite = [(595.0 - x1, y0, 595.0 - x0, y1, t) for x0, y0, x1, y1, t in self._krotki(self.OKRUCHY)]
+        self.assertEqual([o[4] for o in eli._pdf_okruchy_znaku(odbite)], ["ww", "w.", "rcl", ".go", "v.p", "l"])
+
+    def test_napis_niepelny_albo_obce_slowo_to_nie_znak(self):
+        bez_rcl = [o for o in self.OKRUCHY if o[2] != "rcl"]
+        self.assertEqual(eli._pdf_okruchy_znaku(self._krotki(self.TRESC + bez_rcl)), [])
+        # jeszcze jedno wielkie słowo z liter napisu — okruchy nie składają się na „www.rcl.gov.pl"
+        obce = [(300.0, 700.0, "w", 360.0, 740.0)]
+        self.assertEqual(eli._pdf_okruchy_znaku(self._krotki(self.TRESC + self.OKRUCHY + obce)), [])
+
+    def test_slowa_strony_bez_okruchow_takze_o_ujemnych_wspolrzednych(self):
+        html = _bbox([(595.0, 842.0, self.TRESC + self.OKRUCHY)])
+        wodne = {}
+        [(_, _, slowa)] = eli._pdf_slowa(html, {}, wodne)
+        self.assertEqual([o[4] for o in wodne[0]], ["ww", "w.", "rcl", ".go", "v.p", "l"])
+        self.assertEqual(wodne[0][0][0], -35.74)        # „ww" (x < 0) też rozpoznany
+        self.assertEqual([s[4] for s in slowa], [s[2] for s in self.TRESC])
+        # bez `znak_wodny` — słowa jak dotąd (okruchy z x ≥ 0 na liście, „ww" nie)
+        [(_, _, slowa)] = eli._pdf_slowa(html)
+        self.assertEqual([s[4] for s in slowa], [s[2] for s in self.TRESC] + ["w.", "rcl", ".go", "v.p", "l"])
+
+    def test_usuwanie_z_tekstu_layout(self):
+        okruchy = eli._pdf_okruchy_znaku(self._krotki(self.OKRUCHY))
+        self.assertEqual(eli._pdf_bez_okruchow(self.LAYOUT, okruchy, self._krotki(self.TRESC)), self.OCZEKIWANY)
+
+    def test_sklejone_okruchy_i_okruch_miedzy_kolumnami(self):
+        okruchy = eli._pdf_okruchy_znaku(self._krotki(self.OKRUCHY))
+        t = ("Tekst l\n.go\nv.p\n"
+             "1)  Kolumna pierwsza          w.rcl          Kolumna druga\n"
+             "ww\n")
+        self.assertEqual(eli._pdf_bez_okruchow(t, okruchy),
+                         "Tekst\n1)  Kolumna pierwsza                         Kolumna druga\n")
+
+    def test_niejednoznaczny_token_zostaje(self):
+        okruchy = eli._pdf_okruchy_znaku(self._krotki(self.OKRUCHY))
+        t = "ww\nw.\nrcl\n.go\nv.p\nlit. l\nl\n"
+        # „l" jest też słowem treści strony — żadnego „l" nie wolno usunąć; reszta znika
+        self.assertEqual(eli._pdf_bez_okruchow(t, okruchy, [(10.0, 10.0, 14.0, 21.0, "l")]), "lit. l\nl\n")
+        # dwa tokeny „v.p", a okruch jeden — nie wiadomo, który jest okruchem
+        t = "ww\nw.\nrcl\n.go\nv.p\nadres v.p\nl\n"
+        self.assertEqual(eli._pdf_bez_okruchow(t, okruchy), "v.p\nadres v.p\n")
+
+    def test_okruch_sklejony_z_trescia_zostaje(self):
+        # DU 2016/1 s. 11: „ww*" — okruch sklejony z gwiazdką odnośnika; pozostałe okruchy znikają
+        okruchy = eli._pdf_okruchy_znaku(self._krotki(self.OKRUCHY))
+        t = "Treść\n\n\n\nv.p\nl\n.go\nrcl pieczęć\nww* Niepotrzebne skreślić\n  w.\n"
+        self.assertEqual(eli._pdf_bez_okruchow(t, okruchy), "Treść\n    pieczęć\nww* Niepotrzebne skreślić\n")
+
+    def _potok(self, layout, strony_bbox, nodiag="", przyciete=None, **kw):
+        """`pdf_do_tekstu_z_notkami` z podmienionym `pdftotext`: `-bbox` → `strony_bbox`, `-nodiag` → `nodiag` (pusty = stary
+        pdftotext bez tej opcji), przycięcie `-W` → `przyciete`, reszta → `layout`."""
+        html = _bbox(strony_bbox)
+
+        def pdftotext(args, data):
+            if "-bbox" in args:
+                return html
+            if "-nodiag" in args:
+                return nodiag
+            if "-W" in args and przyciete is not None:
+                return przyciete
+            return layout
+        with mock.patch.object(eli, "_pdftotext", side_effect=pdftotext):
+            return eli.pdf_do_tekstu_z_notkami(b"%PDF", **kw)
+
+    def test_potok_okruchy_nie_psuja_indeksow_gornych(self):
+        # okruch „rcl" stoi w strumieniu `-bbox` między liczbą „13" a jej indeksem górnym „1" — dotąd para nie była rozpoznana
+        slowa = [(56.0, 300.0, "Art.", 74.0, 311.0), (77.0, 300.0, "13", 87.0, 311.0), self.OKRUCHY[2],
+                 (87.2, 297.0, "1", 91.0, 305.0), (91.2, 300.0, ".", 93.0, 311.0), (96.0, 300.0, "Tekst", 120.0, 311.0)]
+        slowa += [o for o in self.OKRUCHY if o[2] != "rcl"]
+        layout = ("                      DZIENNIK URZĘDOWY                         l\n"
+                  "                                         .go\n\n\n\n\n"
+                  "                                            v.p\n"
+                  "    Art. 131. Tekst artykułu\n"
+                  "wiersz drugi.\n\n\n\n\n"
+                  "    w.\n"
+                  "      rcl\n\n\n\n\n"
+                  "ww\n")
+        # pdftotext bez -nodiag — droga awaryjna: okruchy usunięte z tekstu zwykłego, strona oznaczona jako niepewna
+        raw, _, info = self._potok(layout, [(595.0, 842.0, slowa)])
+        self.assertEqual(raw, "                      DZIENNIK URZĘDOWY\n"
+                              "    Art. 13[1]. Tekst artykułu\n"
+                              "wiersz drugi.\n")
+        self.assertNotIn("bez_wspolrzednych", info)
+        self.assertEqual(info["strony_flagi"], {0: [("znak", "pdftotext nie dał tekstu z opcją -nodiag (starsza wersja?)")]})
+        # z -nodiag (strona bez okruchów, wiersze we własnej kolejności) — ten sam tekst, bez oznaczenia
+        nodiag = ("                      DZIENNIK URZĘDOWY\n\n"
+                  "    Art. 131. Tekst artykułu\n"
+                  "wiersz drugi.\n")
+        raw, _, info = self._potok(layout, [(595.0, 842.0, slowa)], nodiag=nodiag)
+        self.assertEqual(raw, "                      DZIENNIK URZĘDOWY\n\n"
+                              "    Art. 13[1]. Tekst artykułu\n"
+                              "wiersz drugi.\n")
+        self.assertNotIn("strony_flagi", info)
+        # zeszyt 1990–2011 (znak pionowy, `_pdf_bez_znaku_wodnego`) — bez zmian
+        raw, _, _ = self._potok(layout, [(595.0, 842.0, slowa)], zeszyt=True)
+        self.assertIn("      rcl\n", raw)
+        # `-bbox` bez współrzędnych dla stron `-layout` — nic nie jest usuwane
+        raw, _, info = self._potok(layout + "\f" + layout, [(595.0, 842.0, slowa)], nodiag=nodiag)
+        self.assertEqual(raw, layout + "\f" + layout)
+        self.assertIn("bez_wspolrzednych", info)
+
+    # strona 1 ze znakiem i pieczęcią podpisu w prawym górnym rogu (jak Dz.U. 2015 poz. 1184)
+    PIECZEC = [(516.0, 11.0, "Dokument", 548.0, 18.0), (516.0, 19.0, "podpisany", 549.0, 26.0),
+               (516.0, 27.0, "przez", 535.0, 34.0)]
+    ZWYKLA = ("                                                        Dokument\n"
+              "                                                        podpisany\n"
+              "                                                        przez\n"
+              "     DZIENNIK USTAW                l\n"
+              "                .go\n"
+              "     3) pkt 6.1. otrzymuje brzmienie,  v.p\n"
+              "     4) pkt 6.2. otrzymuje brzmienie.\n"
+              "  w.rcl\n"
+              "ww\n")
+    NODIAG = ("                                                        przez\n"
+              "     DZIENNIK USTAW\n\n"
+              "     3) pkt 6.1. otrzymuje brzmienie,\n"
+              "     4) pkt 6.2. otrzymuje brzmienie.\n")
+
+    def _strona(self, zwykla, nodiag, slowa=None, powod=""):
+        okruchy = eli._pdf_okruchy_znaku(self._krotki(self.OKRUCHY))
+        slowa = self._krotki(self.PIECZEC + self.TRESC) if slowa is None else slowa
+        return eli._pdf_strona_bez_znaku(zwykla, nodiag, okruchy, slowa, 595.0, 842.0, powod)
+
+    def test_kontrola_nodiag_przepuszcza_okruchy_i_poczatek_pieczeci(self):
+        # zgubione oba pierwsze słowa pieczęci — tekst -nodiag, bez nich także na liście słów strony
+        tekst, slowa, powod = self._strona(self.ZWYKLA, self.NODIAG)
+        self.assertEqual((tekst, powod), (self.NODIAG, ""))
+        self.assertEqual([s[4] for s in slowa], ["przez"] + [s[2] for s in self.TRESC])
+        # zgubione tylko pierwsze słowo pieczęci
+        nodiag = "                                                        podpisany\n" + self.NODIAG
+        tekst, slowa, powod = self._strona(self.ZWYKLA, nodiag)
+        self.assertEqual((tekst, powod), (nodiag, ""))
+        self.assertEqual([s[4] for s in slowa][:2], ["podpisany", "przez"])
+        # różnica to same okruchy (strona bez pieczęci)
+        zwykla = "\n".join(self.ZWYKLA.split("\n")[3:])
+        nodiag = "\n".join(self.NODIAG.split("\n")[1:])
+        self.assertEqual(self._strona(zwykla, nodiag, self._krotki(self.TRESC))[0::2], (nodiag, ""))
+
+    def test_kontrola_nodiag_odrzuca_inna_roznice(self):
+        # zginął znak treści („3)" → „)") — droga awaryjna: okruchy usunięte z tekstu zwykłego, powód do oznaczenia strony
+        tekst, _, powod = self._strona(self.ZWYKLA, self.NODIAG.replace("3) pkt", ") pkt"))
+        self.assertEqual(powod, "tekst bez znaku wodnego (-nodiag) nie zgadza się ze zwykłym: brak znaków „3”")
+        self.assertNotIn("v.p", tekst)
+        self.assertIn("3) pkt 6.1. otrzymuje brzmienie,\n", tekst)
+        # przybył znak
+        _, _, powod = self._strona(self.ZWYKLA, self.NODIAG + "x\n")
+        self.assertEqual(powod, "tekst bez znaku wodnego (-nodiag) nie zgadza się ze zwykłym: nadmiar znaków „x”")
+        # zgubione słowo „Dokument" nie jest pierwszym słowem strony w górnym pasie (pieczęć niżej) — nie wolno go pominąć
+        nizej = [(516.0, 300.0, "Dokument", 548.0, 307.0), (516.0, 308.0, "podpisany", 549.0, 315.0)]
+        _, _, powod = self._strona(self.ZWYKLA, self.NODIAG, self._krotki(nizej + self.TRESC))
+        self.assertTrue(powod.startswith("tekst bez znaku wodnego (-nodiag) nie zgadza się ze zwykłym: brak znaków"), powod)
+        # inne słowo w miejscu pieczęci — też nie
+        inne = [(516.0, 11.0, "Ogłoszono", 548.0, 18.0)] + self.PIECZEC[1:]
+        _, _, powod = self._strona(self.ZWYKLA.replace("Dokument", "Ogłoszono"), self.NODIAG,
+                                   self._krotki(inne + self.TRESC))
+        self.assertIn("brak znaków", powod)
+
+    def test_strona_przycieta_idzie_droga_awaryjna(self):
+        tekst, slowa, powod = self._strona(self.ZWYKLA, "", powod="strona przycięta (obrócona albo z notkami marginesu)")
+        self.assertEqual(powod, "strona przycięta (obrócona albo z notkami marginesu)")
+        self.assertNotIn("ww", tekst)
+        # w potoku: strona przycięta do kolumny notek (`_pdf_margines`) nie bierze tekstu -nodiag
+        slowa = self.PIECZEC + self.TRESC + self.OKRUCHY
+        with mock.patch.object(eli, "_pdf_margines", return_value=(500.0, {0: (500, {1: ["Notka"]})}, {})):
+            raw, notki, info = self._potok(self.ZWYKLA, [(595.0, 842.0, slowa)], nodiag=self.NODIAG,
+                                           przyciete=self.ZWYKLA)
+        self.assertEqual(info["strony_flagi"], {0: [("znak", "strona przycięta (obrócona albo z notkami marginesu)")]})
+        self.assertNotIn("v.p", raw)
+        self.assertEqual(notki, {0: {1: ["Notka"]}})
+
+    def test_strona_awaryjna_daje_uwage_i_blokade_strict(self):
+        raw = "      Art. 1. Ustawa reguluje ochronę danych.\n      Art. 2. Przepis ogólny.\n"
+
+        def tekst_z_pdf(path, label, meta, info=None, ocr=None):
+            return (eli.pdf_layout_do_tekstu(raw, info, strony_flagi={0: [("znak", "pdftotext nie dał tekstu z opcją -nodiag")]}),
+                    "https://api.sejm.gov.pl/x.pdf", "")
+
+        def get(path, params=None, soft=False):
+            return {} if path.endswith("/references") else "" if path.endswith("/text.html") else {
+                "ELI": "MP/2013/200", "textHTML": False, "displayAddress": "M.P. 2013 poz. 200",
+                "texts": [{"fileName": "M20130200.pdf", "type": "O"}]}
+        latki = dict(_tekst_z_pdf=tekst_z_pdf, _nowszy_tj=lambda *a, **k: None, _ostrzezenia=lambda *a, **k: [],
+                     _dzis=lambda: "2026-12-14")
+        kod, out, err = _kod(["tekst", "MP", "2013", "200"], get, **latki)
+        self.assertEqual(kod, 0, err)
+        self.assertIn("strona ze znakiem wodnym „www.rcl.gov.pl”, którego nie dało się wyłączyć z odczytu (s. 1 PDF, art. 1) "
+                      "— wiersze strony mogą być przestawione", out)
+        self.assertIn("powód: pdftotext nie dał tekstu z opcją -nodiag", out)
+        kod, out, err = _kod(["--strict", "tekst", "MP", "2013", "200", "--fragment", "art. 2"], get, **latki)
+        self.assertEqual(kod, 2)
+        self.assertIn("znakiem wodnym", err)
+
+
+
+class TestKoniecWyliczeniaToNiePrzypis202612(unittest.TestCase):
+    """Dz.U. 2012 poz. 1 s. 2: ostatni punkt zmian, „§ 2. … wchodzi w życie" i podpis pod nagłówkiem strony — dotąd cała strona
+    szła do „[przypis 6) — bez odsyłacza…]" (reguła bloku przypisów + fraza „wchodzi w życie"). `_pdf_koniec_wyliczenia`."""
+
+    NAGLOWEK = " Dziennik Ustaw" + " " * 42 + "–2–" + " " * 50 + "Poz. 1\n\n"
+    STRONA = ("  6) pkt 9.1. otrzymuje brzmienie:\n"
+              "             „9.1. Sposób wykonania oznaczenia, rodzaj oraz przygotowanie aparatury, przygotowanie wyposażenia,\n"
+              "                 procedurę badania oraz przedstawianie wyników określa norma PN-EN 15469.”.\n"
+              "     § 2. Rozporządzenie wchodzi w życie po upływie 14 dni od dnia ogłoszenia.\n"
+              + " " * 81 + "Minister Gospodarki: wz. M. Kasprzak\n")
+
+    def test_koniec_aktu_zmieniajacego_zostaje_w_tresci(self):
+        info = {}
+        t = eli.pdf_layout_do_tekstu(self.NAGLOWEK + self.STRONA, info)
+        self.assertNotIn("[przypis", t)
+        self.assertIn("6) pkt 9.1. otrzymuje brzmienie: „9.1. Sposób wykonania oznaczenia", t)
+        self.assertIn("\n§ 2. Rozporządzenie wchodzi w życie po upływie 14 dni od dnia ogłoszenia.\n", t)
+        self.assertIn("Minister Gospodarki: wz. M. Kasprzak", t)
+        self.assertNotIn("niepewne_miejsca", info)
+
+    def test_z_odsylaczem_na_stronie_nadal_przypis(self):
+        t = eli.pdf_layout_do_tekstu(self.NAGLOWEK + "     § 1. Przepis z odsyłaczem do przypisu.6)\n\n" + self.STRONA)
+        self.assertIn("[przypis 6)] pkt 9.1. otrzymuje brzmienie:", t)
+
+    def test_cytat_jednostki_w_cudzyslowie_nadal_przypis(self):
+        t = eli.pdf_layout_do_tekstu(self.NAGLOWEK + "     § 1. Treść przepisu.\n\n"
+                                     "  6) zmieniony przez rozporządzenie, którego § 2 otrzymał brzmienie:\n"
+                                     "     „§ 2. Rozporządzenie wchodzi w życie po upływie 14 dni od dnia ogłoszenia.”\n")
+        # bez odsyłacza na stronie — przypis z etykietą „bez odsyłacza", jak dotąd; „§ 2." w cytacie nie robi z niego treści
+        self.assertIn("[przypis 6)", t)
+        self.assertIn("] zmieniony przez rozporządzenie, którego § 2 otrzymał brzmienie: „§ 2. Rozporządzenie", t)
+
+    def test_przypis_bez_naglowka_jednostki_nadal_przypis(self):
+        t = eli.pdf_layout_do_tekstu(self.NAGLOWEK + "     § 1. Treść przepisu.\n\n"
+                                     "  6) wchodzi w życie z dniem 1 stycznia 2027 r.\n")
+        self.assertIn("[przypis 6)", t)
+        self.assertIn("wchodzi w życie z dniem 1 stycznia 2027 r.", t)
+        self.assertNotIn("\n6) wchodzi", t)
+
+
+class TestDopisekOstatniaPozycja202612(unittest.TestCase):
+    """Dopisek wydawcy „*) Ostatnia pozycja w RRRR r." pod przypisami 1. strony ostatniego aktu rocznika (Dz.U. 2013 poz. 1742 i in.)
+    — dotąd reguła bloku przypisów brała go za ostatni blok strony: przypisy szły do treści, a przy odsyłaczach stało „treści
+    przypisu nie odnaleziono". `_pdf_dopisek_wydawcy`."""
+
+    NAGLOWEK = " Dziennik Ustaw" + " " * 42 + "–2–" + " " * 50 + "Poz. 1742\n\n"
+    TRESC = ("     § 1. Rozporządzenie określa wymagania dla sprzętu:1)\n"
+             "  1) naziemnego;\n"
+             "  2) agrolotniczego.2)\n\n")
+    PRZYPISY = ("1)\n"
+                "     Minister Rolnictwa i Rozwoju Wsi kieruje działem administracji rządowej – rolnictwo.\n"
+                "2)\n"
+                "     Rozporządzenie wdraża częściowo postanowienia dyrektywy 2009/128/WE.\n")
+    OCZEKIWANY = ("§ 1. Rozporządzenie określa wymagania dla sprzętu:\n"
+                  "[przypis 1)] Minister Rolnictwa i Rozwoju Wsi kieruje działem administracji rządowej – rolnictwo.\n"
+                  "1) naziemnego;\n"
+                  "2) agrolotniczego.\n"
+                  "[przypis 2)] Rozporządzenie wdraża częściowo postanowienia dyrektywy 2009/128/WE.")
+
+    def test_przypisy_rozpoznane_dopisek_osobno_na_koncu(self):
+        for dopisek, rok in (("*)   Ostatnia pozycja w 2013 r.", "2013"),                  # w jednym wierszu
+                             ("*)\n     Ostatnia pozycja w 2015 r.", "2015"),              # w dwóch, jak przypis
+                             ("*   )\n        Ostatnia pozycja w 2021 r.", "2021")):      # M.P. 2021/1206
+            with self.subTest(dopisek=dopisek):
+                info = {}
+                t = eli.pdf_layout_do_tekstu(self.NAGLOWEK + self.TRESC + self.PRZYPISY + "\n" + dopisek + "\n", info)
+                self.assertEqual(t, self.OCZEKIWANY + f"\n*) Ostatnia pozycja w {rok} r.")
+                self.assertNotIn("niepewne_miejsca", info)
+
+    def test_bez_przypisow_tresc_bez_zmian(self):
+        for strona in ("     § 1. Rozporządzenie wchodzi w życie z dniem\nnastępującym po dniu ogłoszenia.\n",
+                       "     § 1. Uchwała wchodzi w życie z dniem ogłoszenia.\n\n" + " " * 60 + "Prezes Rady Ministrów: B. Szydło\n"):
+            with self.subTest(strona=strona[:30]):
+                bez = eli.pdf_layout_do_tekstu(self.NAGLOWEK + strona)
+                z = eli.pdf_layout_do_tekstu(self.NAGLOWEK + strona + "\n\n\n*)\n     Ostatnia pozycja w 2015 r.\n")
+                self.assertEqual(z, bez + "\n*) Ostatnia pozycja w 2015 r.")
+
+    def test_zdanie_z_nastepnej_strony_nie_dokleja_sie_do_dopisku(self):
+        raw = (self.NAGLOWEK + "     § 1. Rozporządzenie określa wymagania dla sprzętu naziemnego,1) który jest\n\n"
+               + self.PRZYPISY[:self.PRZYPISY.index("2)")] + "\n*)   Ostatnia pozycja w 2013 r.\f"
+               + self.NAGLOWEK.replace("–2–", "–3–") + "używany w rolnictwie.\n"
+               "     § 2. Rozporządzenie wchodzi w życie po upływie 14 dni od dnia ogłoszenia.\n")
+        self.assertEqual(eli.pdf_layout_do_tekstu(raw),
+                         "§ 1. Rozporządzenie określa wymagania dla sprzętu naziemnego, który jest używany w rolnictwie.\n"
+                         "[przypis 1)] Minister Rolnictwa i Rozwoju Wsi kieruje działem administracji rządowej – rolnictwo.\n"
+                         "*) Ostatnia pozycja w 2013 r.\n"
+                         "§ 2. Rozporządzenie wchodzi w życie po upływie 14 dni od dnia ogłoszenia.")
+
+    def test_inny_wiersz_od_gwiazdki_jak_dotad(self):
+        # wynik sprzed zmiany (przypisy nierozpoznane, wiersz doklejony) — ta reguła go nie dotyczy
+        info = {}
+        t = eli.pdf_layout_do_tekstu(self.NAGLOWEK + self.TRESC + self.PRZYPISY + "\n*)   Niepotrzebne skreślić.\n", info)
+        self.assertIn("2) agrolotniczego. 1) Minister Rolnictwa i Rozwoju Wsi kieruje działem administracji rządowej – rolnictwo. "
+                      "2) Rozporządzenie wdraża częściowo postanowienia dyrektywy 2009/128/WE. *) Niepotrzebne skreślić.", t)
+        self.assertEqual(info["niepewne_miejsca"], [("brak_tresci", "1", 1), ("brak_tresci", "2", 1)])
+        self.assertEqual(eli.pdf_layout_do_tekstu(self.NAGLOWEK + "     § 1. Treść przepisu.\n\n*)   Niepotrzebne skreślić.\n"),
+                         "§ 1. Treść przepisu. *) Niepotrzebne skreślić.")
+
+    def test_tylko_na_koncu_strony_i_na_marginesie(self):
+        wiersze = [(5, "§ 1. Treść.", []), (0, "", []), (0, "*) Ostatnia pozycja w 2013 r.", []), (0, "", []),
+                   (5, "§ 2. Dalsza treść.", [])]
+        self.assertEqual(eli._pdf_dopisek_wydawcy(wiersze), (wiersze, []))
+        wciety = [(5, "§ 1. Treść.", []), (0, "", []), (3, "*) Ostatnia pozycja w 2013 r.", [])]
+        self.assertEqual(eli._pdf_dopisek_wydawcy(wciety), (wciety, []))
+        sam = [(0, "*) Ostatnia pozycja w 2013 r.", [])]
+        self.assertEqual(eli._pdf_dopisek_wydawcy(sam), (sam, []))
+        self.assertEqual(eli._pdf_dopisek_wydawcy([(5, "§ 1. Treść.", []), (0, "", []), (0, "*)", []),
+                                                   (5, "Ostatnia pozycja w 2013 r.", [])]),
+                         ([(5, "§ 1. Treść.", [])], [(0, "*) Ostatnia pozycja w 2013 r.", [])]))
 
 
 if __name__ == "__main__":

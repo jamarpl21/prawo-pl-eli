@@ -2,6 +2,129 @@
 
 ## Niewydane
 
+## 2.7.2 — 2026-12-14
+
+### ELI — wyszukiwanie, gdy zapora Sejmu odrzuca wyszukiwarkę (zgłoszenie #26)
+
+Zgłosił mwatola-glitch (#26): 8.12.2026 przez około dwie godziny `szukaj` kończyło się dla każdej frazy
+komunikatem zapory „Request Rejected”, choć `tj`, `tekst` i `meta` działały. 14.12.2026 blokady nie udało się
+odtworzyć (dwie niezależne sieci, pięć różnych nagłówków User-Agent), więc jej przyczyna pozostaje nieustalona.
+Limit żądań API (60 na sekundę) jest wspólny dla wszystkich adresów i tej blokady nie tłumaczy. Poprawione
+jest to, jak narzędzie na nią reaguje.
+
+- Komunikat po odrzuceniu przez zaporę nie radzi już „Spróbuj ponownie; do pojedynczego artykułu użyj: tekst
+  <syg> --fragment”. Ta wskazówka dotyczyła tylko pobierania tekstu, a pojawiała się przy każdej komendzie.
+  Teraz komunikat mówi, że to blokada po stronie serwera, a nie brak danych, i że natychmiastowe ponowienie
+  zwykle nic nie zmienia. Kod wyjścia 2 bez zmian.
+- `szukaj` z `--rok RRRR` działa także wtedy, gdy wyszukiwarka jest odrzucana albo nie odpowiada: narzędzie
+  pobiera listę aktów rocznika (Dz.U. i M.P. albo tylko `--wyd`) i filtruje tytuły tą samą regułą co
+  wyszukiwarka. Wynik zaczyna się od `UWAGA: … WYNIK ZASTĘPCZY`, a w `--json` ma klucz `trybZastepczy`
+  z przyczyną i użytymi listami. `--typ`, `--limit` i `--offset` działają jak zwykle, podpowiedź o akcie
+  bazowym dalej na liście też. `--strict` takiego wyniku nie blokuje — jest oznaczony, a lista rocznika jest
+  sprawdzana pod kątem kompletności.
+- `--haslo` i `--obowiazujace` wykluczają tryb zastępczy, bo lista rocznika nie ma haseł ani informacji
+  o obowiązywaniu. Wtedy, tak jak bez `--rok`, narzędzie kończy się kodem 2 i mówi, co zrobić: podać `--rok`
+  bez tych opcji albo ustalić sygnaturę w wyszukiwarce ISAP i użyć `tj <sygnatura>`.
+- Zero trafień w trybie zastępczym daje kod 1 z dopiskiem, że to wynik z listy rocznika. Gdy nie uda się
+  pobrać także listy rocznika, kod 2 z oboma błędami — bez wyniku częściowego.
+- Pomiar reguły (nowa ścieżka odczytu): wyszukiwarka dopasowuje każdy wyraz frazy jako fragment tytułu,
+  w dowolnej kolejności, bez względu na wielkość liter, z polskimi znakami; znaki `*` `,` `.` `;` usuwa.
+  Tryb zastępczy porównano z wyszukiwarką na 198 zapytaniach z 15 roczników: 1918–1999 — 66 (Dz.U. 1925, 1964,
+  1994; M.P. 1936, 1975, 1997), 2000–2011 — 66 (Dz.U. 2003, 2009; M.P. 2005, 2011), od 2012 r. — 66 (Dz.U. 2014,
+  2021, 2026; M.P. 2016, 2024). Zbiór trafień, kolejność i strona z `--offset` były zgodne w 198 z 198 zapytań
+  (przy ponad 500 trafieniach, 39 zapytań, porównano liczbę i pierwsze 500 pozycji).
+- 19 nowych testów bez sieci.
+
+### ELI — `meta`: ostrzeżenie, gdy pole „Adres” nie zgadza się z identyfikatorem aktu
+
+- W 21 aktach (17 z innym numerem zeszytu, 4 z inną pozycją; wszystkie sprzed 1998 r.) pole `displayAddress`
+  z API podaje inne liczby niż adres ISAP i ELI tego samego aktu — np. `WMP19960650599` ma „M.P. 1996 nr 65
+  poz. 655”. `meta` wypisywała to pole w wierszu „Adres:” bez komentarza, a w wierszu „Cytat:” podawała tę
+  samą wątpliwą liczbę jako „urzędową formę w piśmie”. Teraz pod wierszem „Adres:” jest `UWAGA` z numerem
+  i pozycją z adresu ISAP oraz informacją, że akt wskazano po ELI, a wiersz „Cytat:” ma dopisek „NIEPEWNY”
+  zamiast „urzędowa forma w piśmie”. Kod wyjścia i `--json` bez zmian.
+- Sprawdzone na żywym API na wszystkich 67 aktach z nietypowym polem: 21 ostrzeżeń, 46 aktów z samym
+  nietypowym zapisem („poz.115”, „nr n86”) bez ostrzeżenia, 8 zwykłych aktów bez ostrzeżenia.
+
+### ELI — tekst z PDF: ukośny znak wodny „www.rcl.gov.pl” (akty ogłoszone 2012–2016)
+
+PDF aktów ogłoszonych w Dz.U. i M.P. od 2012 r. do około 20.10.2016 ma na każdej stronie ukośny napis
+„www.rcl.gov.pl” (Dz.U. 2016 poz. 1733 jeszcze go ma, poz. 1734 już nie; M.P. 2016 poz. 994 ma, poz. 995 nie).
+Dotyczy to aktów bez HTML w API, które `tekst` czyta z PDF (np. M.P. 2013 poz. 200). Lista znanych problemów
+opisywała tylko okruchy napisu. Przy naprawie wyszło, że znak przestawia też wiersze strony.
+
+- Okruchy napisu („ww”, „w.”, „rcl”, „l.g”, „ov”, „.pl”) nie trafiają już do tekstu. Dotąd stały jako osobne
+  akapity, wklejały się w wyrazy („duszpasterw. skie”, „przeznaczorcl nego”) i zasłaniały treść przypisów.
+- Wiersze strony ze znakiem stoją w swojej kolejności. Dotąd numery punktów odrywały się od treści („2) 3) 4) 5)”
+  nad listą w Dz.U. 2016 poz. 1), a w Dz.U. 2013 poz. 872 treść pkt 3 trafiała do przypisu 1 — bez ostrzeżenia.
+  Teraz strona ze znakiem jest czytana z pominięciem tekstu ukośnego (`pdftotext -nodiag`), a wynik przechodzi
+  kontrolę znak po znaku: poza napisem znaku wodnego i jednym–dwoma pierwszymi słowami pieczęci podpisu
+  elektronicznego nie może ubyć ani przybyć żaden znak.
+- Strona, której tak odczytać się nie da (obrócona, przycięta do notek marginesu, różnica w kontroli znaków,
+  `pdftotext` bez opcji `-nodiag`), dostaje `UWAGA: … strona ze znakiem wodnym „www.rcl.gov.pl”, którego nie
+  dało się wyłączyć z odczytu … wiersze strony mogą być przestawione` z powodem, a `--strict` blokuje taki wynik
+  (kod 2). Okruchy są na niej usuwane z tekstu zwykłego.
+- Skutek uboczny: z pieczęci podpisu elektronicznego na początku tekstu („Dokument podpisany przez … Data: …”)
+  znika pierwsze słowo albo dwa. Pieczęć nie jest treścią aktu.
+- Pomiar (zmiana ścieżki odczytu):
+  - zasięg — 90 PDF, po 3 na rok i wydawcę z lat 2012–2026: znak jest w latach 2012–2016 u obu wydawców, od
+    2017 r. w żadnym;
+  - 29 PDF ze znakiem (153 strony): wszystkie strony przeszły kontrolę znaków; okruchów w wyniku było 870, jest 0;
+    wiersze były przestawione w 14 PDF (75 miejsc), po zmianie w żadnym — wynik jest identyczny z odczytem
+    wzorcowym bez tekstu ukośnego w 29 z 29 PDF; odsyłaczy z dopiskiem „treści przypisu nie odnaleziono” było 62
+    w 11 PDF, po wszystkich zmianach tego wydania nie ma żadnego (56 usunęła naprawa znaku wodnego, 6 — naprawa
+    dopisku „Ostatnia pozycja”, opisana niżej);
+  - PDF bez znaku — 93 (1990–1999: 10, 2000–2011: 11, od 2012 r.: 72): sama naprawa znaku wodnego nie zmieniła
+    ich wyniku ani o bajt względem wersji 2.7.1 (poprawki przypisów z następnej sekcji mierzono osobno);
+  - niezależne źródło urzędowe — 34 akty Dz.U. z lat 2012–2016, które mają także HTML w API (2012: 4, 2013: 12,
+    2014: 2, 2015: 8, 2016: 8; 45 435 słów): odsetek słów HTML odnalezionych w tekście z PDF w tej samej kolejności
+    wzrósł z 95,94% do 96,35%, liczba ciągłych zgodnych fragmentów spadła z 734 do 209 (mniej fragmentów to mniej
+    przestawień), wierszy-okruchów było 1366, jest 0. W żadnym akcie odsetek nie spadł. Reszty do 100% (nagłówki
+    stron, tabele, załączniki podawane inaczej w HTML i w PDF) nie analizowano słowo po słowie. W 2 z 34 aktów
+    (Dz.U. 2013 poz. 250, Dz.U. 2016 poz. 1277) 5 stron obróconych dostało opisane wyżej ostrzeżenie.
+- Nie sprawdzono innej wersji `pdftotext` niż poppler 26.10; gdyby pomijała inne słowa, kontrola znaków odrzuci
+  stronę i narzędzie ostrzeże.
+- 12 nowych testów bez sieci.
+
+### ELI — tekst z PDF: przypisy na pierwszej i ostatniej stronie aktu
+
+- Ostatnia strona aktu zmieniającego bywa zbudowana tak: ostatni punkt wyliczenia („6) pkt 9.1. otrzymuje
+  brzmienie: …”), potem „§ 2. Rozporządzenie wchodzi w życie…” i podpis. Narzędzie brało całą taką stronę za
+  przypis 6 „bez odsyłacza”, więc przepis o wejściu w życie znikał z treści aktu (Dz.U. 2012 poz. 1, s. 2 PDF).
+  Ostrzeżenie było, ale mówiło o przypisie. Teraz taka strona jest treścią. Warunki są trzy naraz: pierwszy
+  punkt zaczyna się małą literą albo znakiem „§”, żaden numer nie ma na stronie odsyłacza, a w bloku stoi nagłówek
+  nowej jednostki („§ N.” albo „Art. N.”, nie w cudzysłowie). W próbie 102 PDF od 2012 r. był to 1 akt.
+- Sprawdzone: 122 PDF (93 bez znaku wodnego i 29 ze znakiem) — wynik identyczny co do bajta poza Dz.U. 2012 poz. 1;
+  13 tekstów jednolitych i obwieszczeń z 476 przypisami (m.in. k.p. Dz.U. 2026 poz. 1245, k.p.c. Dz.U. 2026
+  poz. 468) — bez zmian. 4 nowe testy bez sieci.
+- Nie obejmuje strony, na której po ostatnim punkcie stoi tylko podpis (bez „§ N.”/„Art. N.”), ani punktu
+  zaczynającego się wielką literą — to zostaje w „przypisie bez odsyłacza” z ostrzeżeniem.
+- Ostatni akt rocznika ma pod przypisami pierwszej strony dopisek wydawcy „*) Ostatnia pozycja w RRRR r.”.
+  Narzędzie brało ten dopisek za blok przypisów, więc właściwych przypisów nie rozpoznawało: przy odsyłaczach
+  stało „treści przypisu nie odnaleziono”, a treść przypisów zostawała w ostatnim przepisie strony („2) sprzęt
+  agrolotniczy. 1) Minister Rolnictwa…” — Dz.U. 2013 poz. 1742). Narzędzie przy tym ostrzegało. Teraz dopisek
+  nie bierze udziału w rozpoznawaniu przypisów i stoi w tekście jako osobny akapit.
+- Sprawdzone na 26 aktach z tym dopiskiem (ostatnie pozycje Dz.U. 2013–2024 i M.P. 2012–2025): w 7 przypisy są
+  teraz rozpoznane (13 odsyłaczy bez treści → 0), w 13 dopisek nie dokleja się już do przypisu ani do podpisu
+  („Prezes Rady Ministrów: B. Szydło *) Ostatnia pozycja w 2015 r.”), 6 bez zmian. 114 pozostałych PDF z próby —
+  wynik identyczny co do bajta. 5 nowych testów bez sieci.
+- Zostaje M.P. 2025 poz. 1317, s. 2 PDF: nagłówek strony załącznika jest nałożony na inny tekst i przypisy 1–2
+  nie są rozpoznawane (narzędzie ostrzega). W próbie 112 PDF od 2012 r. przypisy bez treści zostały w 5 aktach —
+  lista w `docs/znane-problemy.md`, sekcja 2.
+
+### Dokumentacja
+
+- `docs/znane-problemy.md`: nowy punkt o zaporze odrzucającej wyszukiwarkę aktów (sekcja 5), znak wodny
+  „www.rcl.gov.pl” przeniesiony do naprawionych, nowy punkt o stronach ze znakiem, których nie da się odczytać bez
+  niego, i lista aktów z przypisami bez treści (sekcja 2), reakcja `meta` na rozbieżne pole „Adres” (sekcja 3),
+  zakres niesprawdzony przy znaku wodnym (sekcja 4).
+- `references/api.md`: zmierzona reguła, według której wyszukiwarka dopasowuje tytuł; limit żądań API (60 na
+  sekundę, wspólny dla wszystkich adresów); adres `/text.html/{tree}` zwracał 14.12.2026 pustą treść z kodem 200
+  (wcześniej opisany jako blokowany przez zaporę) — nadal nie nadaje się do użytku, pojedynczy przepis daje
+  `tekst --fragment`; opis odczytu stron z ukośnym znakiem wodnym.
+- `SKILL.md` i README: co zrobić, gdy `szukaj` kończy się „Request Rejected”; strona ze znakiem wodnym
+  niewyłączonym z odczytu na liście miejsc, które blokuje `--strict`.
+
 ## 2.7.1 — 2026-12-05
 
 ### ELI — sygnatury aktów (zgłoszenie #24)

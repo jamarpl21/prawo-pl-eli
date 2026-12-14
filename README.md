@@ -53,7 +53,8 @@ Teksty bez HTML czyta z plików PDF w API ELI: kodeksy z nieurzędowego tekstu u
 oraz zeszyty z lat 1990–1999, których warstwa tekstowa to OCR — liczby, daty i kwoty z tych lat
 sprawdź w PDF (narzędzie o tym ostrzega). Od 2.6.0 `tekst` wypisuje też „UWAGA: … miejsca odczytane z PDF
 niepewnie” ze stroną PDF i artykułem: przypis bez treści albo bez odsyłacza, przypis wklejony w przepis,
-tabela z przemieszanymi komórkami, strona z ukrytą warstwą tekstu, luka w numeracji paragrafów skanu.
+tabela z przemieszanymi komórkami, strona z ukrytą warstwą tekstu, strona ze znakiem wodnym, którego nie
+dało się wyłączyć z odczytu (akty ogłoszone 2012–2016), luka w numeracji paragrafów skanu.
 Tabel narzędzie nie naprawia — dane z tabel zawsze sprawdź w PDF.
 
 Pomyślany jako wsparcie pracy nad **umowami i pismami procesowymi** (tworzenie i analiza) — wszędzie tam,
@@ -329,9 +330,9 @@ Każdy tag `v*` publikuje po jednym zipie na plugin w GitHub Releases
 dla każdego z dziewięciu pluginów):
 
 ```bash
-claude --plugin-dir ./prawo-pl-saos-v2.7.1.zip
+claude --plugin-dir ./prawo-pl-saos-v2.7.2.zip
 # albo zdalnie, bez pobierania:
-claude --plugin-url https://github.com/jamarpl21/prawo-pl-eli/releases/download/v2.7.1/prawo-pl-saos-v2.7.1.zip
+claude --plugin-url https://github.com/jamarpl21/prawo-pl-eli/releases/download/v2.7.2/prawo-pl-saos-v2.7.2.zip
 ```
 
 ## Użycie jako samodzielne CLI (bez żadnego LLM-a)
@@ -368,7 +369,7 @@ Dwie flagi globalne, w każdym silniku, działają przed komendą i po niej:
     z PDF (z `--fragment` — ten fragment) z miejscem odczytanym niepewnie: przypis bez treści, przypis
     bez odsyłacza, przypis wklejony w treść przepisu, samodzielna data ze stopki strony, tabela
     z przemieszanymi komórkami, strona z ukrytą warstwą tekstu albo z notką marginesu nieodciętą od
-    treści, luka lub odwrócenie numeracji art./§ w tekście z zeszytu 1990–2011 albo z OCR,
+    treści, strona ze znakiem wodnym niewyłączonym z odczytu, luka lub odwrócenie numeracji art./§ w tekście z zeszytu 1990–2011 albo z OCR,
     niekompletna lista nowelizacji po t.j., `--fragment` z artykułem zmienionym po stanie
     tekstu (stare brzmienie) albo takim, którego zmiany nie dało się ustalić, przepis, który utracił moc
     po wyroku TK, tekst HTML z odsyłaczem „patrz oryginał” zamiast tabeli lub wzoru;
@@ -400,7 +401,7 @@ Dwie flagi globalne, w każdym silniku, działają przed komendą i po niej:
 
 | Komenda | Opis | Przykład |
 |---|---|---|
-| `szukaj` | znajdź akt po tytule/typie/roku/haśle | `szukaj "Kodeks spółek handlowych" --typ Ustawa --limit 5` |
+| `szukaj` | znajdź akt po tytule/typie/roku/haśle; gdy zapora Sejmu odrzuca wyszukiwarkę, z `--rok` przeszukuje listę rocznika i oznacza wynik jako zastępczy | `szukaj "Kodeks spółek handlowych" --typ Ustawa --limit 5` |
 | `meta` | metadane aktu: status, **data aktu** („z dnia"), **ogłoszono** (publikacja w Dz.U.), wejście w życie (z ostrzeżeniem, gdy akt jeszcze nie obowiązuje), stan prawny t.j., uwagi o rozłożonym wejściu w życie, urzędowa forma cytatu, akt uchylający | `meta DU 2000 1037` |
 | `tj` | znajdź AKTUALNY tekst jednolity (najnowszy oznaczony) | `tj DU 2000 1037` |
 | `odniesienia` | nowelizacje, podstawa prawna, tekst jednolity | `odniesienia DU 2024 18` |
@@ -605,7 +606,7 @@ docs/                                    # raport audytu merytorycznego, lista z
 
 ## Wersjonowanie
 
-Wszystkie pluginy są wersjonowane **razem (lockstep)** — jedna wersja (obecnie **2.7.1**) zadeklarowana
+Wszystkie pluginy są wersjonowane **razem (lockstep)** — jedna wersja (obecnie **2.7.2**) zadeklarowana
 we wszystkich miejscach, identyczna; `tools/validate.py` wymusza to w CI:
 
 - `plugins/<plugin>/.claude-plugin/plugin.json` i `.codex-plugin/plugin.json` (pole `version`) — wszystkie pluginy,

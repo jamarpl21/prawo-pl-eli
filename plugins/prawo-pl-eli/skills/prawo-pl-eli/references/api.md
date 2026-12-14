@@ -15,7 +15,7 @@ Wszystko **GET** (read-only). `{publisher}` = `DU` (Dziennik Ustaw) lub `MP` (Mo
 | `/acts/{publisher}/{year}` | lista aktów w roku |
 | `/acts/{publisher}/{year}/{position}` | **metadane aktu** (JSON) |
 | `/acts/{publisher}/{year}/{position}/text.html` | tekst aktu (HTML) |
-| `/acts/{publisher}/{year}/{position}/text.html/{tree}` | tekst pojedynczej jednostki redakcyjnej — **UWAGA: zapora (WAF) Sejmu odrzuca id z myślnikami (czyli wszystkie artykuły) — stan na 2026-06; zamiast tego użyj `tekst --fragment`** |
+| `/acts/{publisher}/{year}/{position}/text.html/{tree}` | tekst pojedynczej jednostki redakcyjnej — **UWAGA: adres nie nadaje się do użytku; zamiast niego użyj `tekst --fragment`.** 14.12.2026 zwracał HTTP 200 z pustą treścią dla każdego sprawdzonego id (5 prób na Dz.U. 2024 poz. 1061, id z myślnikiem i bez); w 2026-06 zapora (WAF) Sejmu odrzucała id z myślnikami, czyli wszystkie artykuły |
 | `/acts/{publisher}/{year}/{position}/text.pdf` | tekst (PDF, jeśli jednoplikowy) |
 | `/acts/{publisher}/{year}/{position}/text/{type}/{fileName}` | konkretny plik tekstu (np. tekst jednolity PDF) |
 | `/acts/{publisher}/{year}/{position}/references` | powiązania (nowelizacje, podstawa prawna, tekst jednolity, akty wykonawcze) |
@@ -39,6 +39,26 @@ ze słownika `/keywords` (2477 haseł): porównanie bez względu na wielkość l
 sprawdza wtedy słownik i zgłasza zły argument (kod 2). Odpowiedź jest sortowana tak, że akt bazowy bywa na końcu
 („Kodeks karny", `type=Ustawa`: 101 trafień, DU/1997/553 na pozycji 92); `sortBy` przyjmuje tylko `publisher`,
 `position`, `title`, `change`. `limit` powyżej 500 API obcina do 500.
+
+Jak `title` dopasowuje tytuł (zmierzone 14.12.2026: 198 zapytań z 15 roczników 1925–2026, lokalne filtrowanie
+listy rocznika dało za każdym razem ten sam zbiór, kolejność i stronę co wyszukiwarka): API usuwa z frazy znaki
+`*` `,` `.` `;` (bez spacji w ich miejsce), dzieli resztę po spacjach, a każdy człon musi być fragmentem tytułu —
+w dowolnej kolejności, bez względu na wielkość liter, ale z polskimi znakami („Prawo oswiatowe” → 0 trafień).
+Człon może być fragmentem wyrazu („oświat”). `type` porównuje całą nazwę typu bez względu na wielkość liter
+(„ustawa” = „Ustawa”, „Ustaw” → 0). Bez `publisher` wyniki idą w kolejności: Dz.U., potem M.P., każdy od
+najwyższej pozycji — tak jak na listach roczników `/acts/{publisher}/{year}`.
+
+**Zapora a wyszukiwarka.** Zapora Sejmu potrafi odrzucać samą wyszukiwarkę („Request Rejected”, HTTP 200 ze stroną
+HTML), gdy pozostałe adresy działają: 8.12.2026 przez ok. 2 godziny odrzucała u zgłaszającego każdą frazę
+(zgłoszenie #26); 14.12.2026 blokady nie udało się odtworzyć z dwóch sieci, przyczyna jest nieustalona. Helper
+nie ponawia takiego zapytania. Z `--rok RRRR` (bez `--haslo` i `--obowiazujace`) pobiera listę rocznika
+(`/acts/DU/{rok}` i `/acts/MP/{rok}` albo tylko `--wyd`) i filtruje ją regułą opisaną wyżej — wynik jest
+oznaczony `UWAGA: … WYNIK ZASTĘPCZY`, a w `--json` ma klucz `trybZastepczy`. Lista rocznika nie ma pól
+`keywords` ani `inForce`, dlatego `--haslo` i `--obowiazujace` wykluczają ten tryb. Bez `--rok` helper kończy się
+kodem 2 i odsyła do wyszukiwarki ISAP (https://isap.sejm.gov.pl).
+
+Limit żądań: API odsyła nagłówki `RateLimit-Policy: default;q=60;w=1` i `X-RateLimit-Limit: 60` (odczyt
+14.12.2026) — 60 żądań w oknie 1 s, wspólnie dla wszystkich adresów.
 
 ## Pola metadanych aktu (`/acts/{pub}/{year}/{pos}`)
 
@@ -74,7 +94,7 @@ w HTML, odsyłacze do przypisów „§ 1.3)" → „§ 1." + linia `[przypis 3)]
 załącznika oznaczone „» "). Ogłoszony PDF (typ O) aktu Dz.U. i M.P. 1990–2011 to strony całego zeszytu w dwóch
 łamach: helper czyta łamy po kolei, wycina akt od wiersza z numerem jego pozycji do numeru następnej, usuwa
 nagłówki „Dziennik Ustaw Nr N — S — Poz. X"/„Monitor Polski Nr N — S — Poz. X", winietę i spis treści pierwszej
-strony zeszytu („TREŚĆ: Poz.: …") oraz znak wodny www.rcl.gov.pl (2010–2011), a w 2000–2009 poprawia
+strony zeszytu („TREŚĆ: Poz.: …") oraz pionowy znak wodny www.rcl.gov.pl (2010–2011), a w 2000–2009 poprawia
 polskie litery (fonty „…PL" w kodach Mac CE opisanych jako Mac Roman: „Za∏àcznik" → „Załącznik" — rozpoznawane po
 treści strony, nie po roku: DU 2010 poz. 1 też je ma); tabele zostają w całości, stopka wydawnicza zeszytu
 („Egzemplarze bieżące…", „Wydawca:", ISSN, cena) nie trafia do ostatniego aktu — tak samo ogłoszenie wydawcy
@@ -98,6 +118,17 @@ z `--ocr` (300 dpi, `--psm 1`, ok. 7 s/stronę, równolegle; „$" przed cyfrą 
 `--bez-ocr`). Nagłówek paragrafu odczytany przez OCR jako „8 N." / „8N." jest poprawiany na „§", gdy potwierdza go
 ciąg numeracji; wariant ze śmieciem przed numerem, przecinkiem albo „3"/„5" zamiast „§" („„8 12,", „. 817.", „5 2,",
 „3 16.") — tylko gdy tuż przed nim stoi § N−1, a tuż za nim § N+1.
+
+**Ukośny znak wodny w PDF aktów ogłoszonych od 2012 r. do ok. 20.10.2016.** Każda strona takiego PDF ma ukośny
+napis „www.rcl.gov.pl" (Dz.U. 2016 poz. 1733 jeszcze tak, poz. 1734 już nie; M.P. 2016 poz. 994 tak, poz. 995 nie).
+`-layout` układa wiersze strony razem z napisem: zostawia jego okruchy („ww", „w.", „rcl", „l.g", „ov", „.pl") i
+przestawia wiersze (numery punktów nad listą, treść punktu w przypisie). Helper rozpoznaje okruchy po polach z `-bbox`
+(same znaki napisu, pole dużo większe niż pismo) i dla takiej strony bierze tekst z `pdftotext -layout -nodiag`, który
+tekst ukośny pomija. `-nodiag` gubi też jedno–dwa pierwsze słowa pieczęci podpisu elektronicznego („Dokument
+podpisany…"), więc strona przechodzi kontrolę znak po znaku: poza napisem i tymi słowami pieczęci nic nie może ubyć
+ani przybyć. Gdy kontrola nie przejdzie, strona jest obrócona albo przycięta do notek marginesu, albo `pdftotext` nie
+zna `-nodiag` — okruchy są usuwane z tekstu zwykłego, a strona jest oznaczana jako odczytana niepewnie (`UWAGA`,
+blokada `--strict`).
 
 **Odsyłacze do przypisów w PDF z warstwą tekstową (od 2012 r. i teksty T/U).** `-layout` nie odróżnia odsyłacza
 (indeksu górnego) od cyfr tekstu, więc helper bierze go ze współrzędnych `-bbox`: osobne słowo „N)" (albo „N" + „)"),
@@ -222,7 +253,7 @@ tekstu z OCR helper do tej analizy nie używa.
 ## Wskazówki
 
 - Aby ustalić AKTUALNY stan przepisu: akt bazowy → `references` „Inf. o tekście jednolitym" (weź najnowszy) → na nim sprawdź „Nowelizacje po tekście jednolitym" ORAZ „Akty zmieniające" aktu bazowego po `legalStatusDate` t.j. Komendy `tj`/`tekst` robią to automatycznie. Kontrola krzyżowa (2026-11-13): wszystkie 130 ustaw ogłoszonych od 2026-03-16, ich „Akty zmienione" porównane z „Akty zmieniające" k.c., k.p.c. i k.p.k. — 10 z 10 pozycji zgodnych w obie strony (po 2026-05-19 nic nie zmieniło k.c.).
-- `struct` pokazuje układ aktu i id jednostek, ale `text.html/{tree}` jest blokowany przez WAF dla artykułów — pojedynczy przepis pobieraj przez `tekst --fragment "art. N"` (lokalnie wycina z pełnego tekstu). `/struct` jest tylko dla aktów z HTML (teksty jednolite od 2025 r. go nie mają). Porównanie z PDF tych samych t.j. (13.11.2026, 7 aktów: k.p.c. DU 2024/1568, k.s.h. 2024/18, k.p.a. 2024/572, k.r.o. 2023/2809, DU 2024/499, 2023/2111, 2023/2190): liczba ksiąg, tytułów, rozdziałów, oddziałów i artykułów zgodna, działów — poza jednym. Błędy danych w k.p.c. DU 2024/1568: art. 15 ma w HTML i `/struct` nagłówek „Art. 1522." (w PDF „Art. 15."), a w `/struct` brak „DZIAŁ IIda" (art. 795¹¹ᵃ i nast. — w PDF jest). Artykuły uchylone zbiorczo („Art. 596–609.") mają w `/struct` jeden węzeł.
+- `struct` pokazuje układ aktu i id jednostek, ale `text.html/{tree}` nie zwraca treści (14.12.2026: pusta odpowiedź z kodem 200; wcześniej blokada WAF dla artykułów) — pojedynczy przepis pobieraj przez `tekst --fragment "art. N"` (lokalnie wycina z pełnego tekstu). `/struct` jest tylko dla aktów z HTML (teksty jednolite od 2025 r. go nie mają). Porównanie z PDF tych samych t.j. (13.11.2026, 7 aktów: k.p.c. DU 2024/1568, k.s.h. 2024/18, k.p.a. 2024/572, k.r.o. 2023/2809, DU 2024/499, 2023/2111, 2023/2190): liczba ksiąg, tytułów, rozdziałów, oddziałów i artykułów zgodna, działów — poza jednym. Błędy danych w k.p.c. DU 2024/1568: art. 15 ma w HTML i `/struct` nagłówek „Art. 1522." (w PDF „Art. 15."), a w `/struct` brak „DZIAŁ IIda" (art. 795¹¹ᵃ i nast. — w PDF jest). Artykuły uchylone zbiorczo („Art. 596–609.") mają w `/struct` jeden węzeł.
 - W HTML API tabela, wzór albo rysunek bywają zastąpione samym odsyłaczem „patrz oryginał" (link do PDF) — 6 z 30 losowych aktów Dz.U. 2024 z HTML (np. t.j. DU 2023/2190: załącznik z dietami zagranicznymi). `tekst` to zgłasza, a `--strict` blokuje.
 - Tekst z `text.html` zawiera twarde spacje (NBSP) — helper normalizuje je do zwykłych spacji. Indeks górny siedzi w `<sup>`, więc po konwersji jest odspacjowany (art. 299¹ → „Art. 299 1."); w `--fragment` podawaj go jako `"art. 299(1)"` albo `"art. 299¹"`.
 - W nagłówku przepisu niedawno dodanego lub zmienionego stoi ODSYŁACZ DO PRZYPISU (też w `<sup>`), a treść przypisu API wstawia INLINE — w surowym HTML wygląda to tak: „Art. 66c 6)Dodany przez art. 3 pkt 2 ustawy… . Kto uporczywie…". Kropka artykułu stoi dopiero za przypisem, więc nagłówek ≠ „Art. N." — `--fragment` to obsługuje (`_KONIEC_ART` w `eli.py`).
