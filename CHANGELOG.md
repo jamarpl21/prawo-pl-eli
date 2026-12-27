@@ -2,6 +2,179 @@
 
 ## Niewydane
 
+## 2.8.0 — 2026-12-28
+
+### CBOSA — lokalna kopia całej bazy NSA jako zaplecze wyszukiwarki
+
+23.12.2026 NSA ogłosił, że udostępnia całą CBOSA jako plik do pobrania (`baza-orzeczenia.nsa.gov.pl`; plik
+pełny co miesiąc, przyrostowy co tydzień). Wyszukiwarka CBOSA bywa niedostępna (27.12.2026 przez ponad dwie
+godziny większość żądań kończyła się błędem 500 lub 503 albo zerwanym połączeniem), a skill czytał dotąd
+tylko ją. Od tej wersji silnik potrafi zbudować z pliku NSA lokalną kopię z pełną treścią orzeczeń i używać jej razem z wyszukiwarką.
+Kopia jest opcjonalna: bez niej skill działa jak dotąd.
+
+- Nowa komenda `baza` z poleceniami `zbuduj`, `stan`, `aktualizuj` i `usun`. `baza zbuduj` pobiera plik NSA
+  (9,1 GB) i zapisuje jeden plik SQLite (13,4 GB) z 2 363 394 orzeczeniami, 1 991 023 sprawami i indeksem
+  pełnotekstowym; archiwum nie trafia na dysk. Wymaga 18 GB wolnego miejsca. `--katalog` wskazuje inny dysk
+  (wybór jest zapamiętywany), `--plik` buduje z archiwum pobranego ręcznie.
+- Kopia jest zawsze całą bazą. Budowa idzie do pliku roboczego, który nie służy do zapytań; dopiero po końcu
+  archiwum, policzeniu rekordów i kontroli spójności SQLite plik zastępuje gotową kopię. Ucięte albo
+  uszkodzone archiwum kończy się kodem 2 i nie zmienia dotychczasowej kopii. Przerwaną budowę to samo
+  polecenie dokańcza, pomijając wczytane paczki.
+- Gdy CBOSA odpowiada, `szukaj` i `sygnatura` zawsze biorą listę z CBOSA. Kopia dopisuje pod każdą pozycją,
+  czy jej pełna treść jest dostępna bez sieci (`orzeczenie <numer>`) i czy ma uzasadnienie, oraz podaje
+  drugą liczbę trafień. Gdy CBOSA zwraca zero, a kopia ma trafienia dla tych samych kryteriów, silnik pokazuje
+  je z ostrzeżeniem (kod 0) zamiast „zweryfikowanego zera”.
+- Gdy CBOSA nie odpowiada, `szukaj` i `sygnatura` oddają listę z kopii zamiast błędu. Wynik zaczyna się od
+  ostrzeżenia: stan na dzień pliku, bez orzeczeń opublikowanych później i bez ok. 3% pozostałych, których
+  plik NSA nie zawiera; kompletność niepotwierdzona.
+- Każdy wynik `szukaj`, `sygnatura` i `orzeczenie` zaczyna się wierszem `Pokrycie:`, a w `--json` ma pole
+  `pokrycie`: `cbosa`, `cbosa+kopia`, `kopia` albo `pamiec`. Uwaga dla skryptów czytających wynik tekstowy:
+  to nowy pierwszy wiersz także wtedy, gdy kopii nie ma. Nowe pola JSON: `trafienia_cbosa`,
+  `trafienia_kopia`, `stan_kopii`, przy pozycjach `numer`, `w_kopii`, `ma_uzasadnienie_w_kopii`, `konczace`,
+  w `orzeczenie` `numer` i `prawomocnosc_potwierdzona`. Dotychczasowe pola zostały bez zmian.
+- Kod wyjścia 1 („nie ma orzeczenia”) pada tylko po zerze potwierdzonym przez CBOSA. Zero w kopii, numer
+  rekordu spoza kopii i brak frazy `--fragment` w treści z kopii dają kod 2 z komunikatem „brak
+  NIEPOTWIERDZONY”.
+- `orzeczenie` przyjmuje oprócz `doc_id` także `numer` rekordu z kopii (np. `lu66323-87817`) i oddaje pełną
+  treść bez sieci. Plik NSA nie ma prawomocności, więc taka treść ma „Prawomocność: NIEPOTWIERDZONA”.
+  `--potwierdz` odszukuje w CBOSA stronę tego samego rekordu (po sygnaturze i numerze rekordu) i pokazuje ją
+  z prawomocnością. `--strict` robi to zawsze i bez udanego potwierdzenia blokuje wynik.
+- Treść orzeczenia z kopii pokazuje orzeczenia powiązane w obie strony, z numerami do `orzeczenie <numer>`:
+  orzeczenia spraw wskazanych przez tę sprawę, spraw wskazujących na nią i spraw wskazujących to samo co
+  ona. Plik NSA zapisuje część powiązań tylko przy jednej sprawie, więc bez tego orzeczenie WSA nie
+  pokazywałoby orzeczeń NSA w swojej sprawie. Przy orzeczeniu WSA z powiązanym wyrokiem NSA jest ta sama
+  UWAGA co dla strony CBOSA („NSA mógł je uchylić”).
+- Fraza w kopii: wszystkie słowa naraz, z odmianą przybliżoną regułą końcówek (`pozwolenie` → „pozwol…”,
+  `podatku` → „podat…”, `złe` → zły, złych…). Tekst w cudzysłowie to te same słowa bezpośrednio po sobie,
+  każde z odmianą — tak działa też CBOSA. Frazę w cudzysłowie silnik sprawdza w 3000 najnowszych orzeczeń
+  zawierających jej słowa; gdy jest ich więcej, wynik mówi, od której daty sprawdzono, i podaje `--do` na
+  starsze. Te same reguły odmiany stosują w kopii filtry `--haslo` i `--akt`.
+- Wynik z samej kopii dla frazy i filtrów `--haslo`, `--akt`, `--przepis`, `--z-uzasadnieniem` ma UWAGA
+  o świeżych orzeczeniach: w pliku NSA ponad połowa orzeczeń z ostatnich dwóch miesięcy nie ma jeszcze
+  uzasadnienia, haseł ani powołanych przepisów, więc takie zapytanie ich nie znajdzie.
+- `--zrodlo auto|siec|kopia` wybiera źródło dla jednego zapytania; domyślne `auto` opisują punkty wyżej.
+- Wiek kopii: powyżej 8 dni każdy wynik z kopii ma ostrzeżenie, powyżej 14 dni `--strict` blokuje listę
+  z samej kopii. `baza aktualizuj` buduje kopię od nowa, gdy NSA wyda nowszy plik pełny. Aktualizacji
+  z plików przyrostowych jeszcze nie ma — NSA żadnego nie opublikował, więc ich format jest nieznany.
+- Sygnatura, którą plik NSA zna jako sprawę bez żadnego orzeczenia, daje osobny komunikat („w pliku NSA jest
+  sprawa, ale nie ma żadnego jej orzeczenia — plik najpewniej je pominął”) i kod 2. `baza stan` podaje
+  liczbę takich spraw (65 330).
+- Gdy CBOSA nie odpowiada, a `orzeczenie <doc_id>` nie ma wpisu w pamięci podręcznej, komunikat podpowiada
+  wyszukanie po sygnaturze w kopii (plik NSA nie zawiera `doc_id`).
+- Treść z kopii ma wiersz `Źródło: CBOSA (NSA), plik bazy z dnia …` — tego wymagają warunki ponownego
+  wykorzystywania ogłoszone przez NSA.
+- Serwer plików NSA wysyła niepełny łańcuch certyfikatów TLS. Silnik ma brakujący certyfikat pośredni
+  wbudowany i weryfikuje połączenie; `CBOSA_INSECURE_TLS=1` serwera plików nie dotyczy.
+- Pamięć podręczna: każde orzeczenie pobrane z CBOSA zweryfikowanym połączeniem jest zapisywane lokalnie
+  (limit 200 MB, `CBOSA_PAMIEC_MB`; wyłącznik `CBOSA_BEZ_PAMIECI=1`). Gdy CBOSA nie odpowiada,
+  `orzeczenie <doc_id>` i `sygnatura` oddają zapis z datą pobrania i ostrzeżeniem. Pamięć nie odpowiada na
+  `szukaj`, a `--strict` jej nie zwraca.
+- Dane lokalne leżą w `~/.prawo-pl-cbosa` (zmienne `CBOSA_DANE`, `CBOSA_BAZA`). Silnik nie tworzy tego
+  katalogu, dopóki nie pobierze pierwszego orzeczenia albo nie zacznie budowy kopii.
+- `--help` opisuje każdą komendę i argument `fraza`.
+
+### CBOSA — poprawki odczytu strony orzeczenia
+
+- `orzeczenie <doc_id>` oddaje sekcję „Zdanie odrębne” (`## Zdanie odrębne`, w JSON `odrebne`). Do wersji
+  2.7.2 silnik czytał ze strony tylko tezy, sentencję i uzasadnienie, a zdanie odrębne pomijał bez
+  ostrzeżenia. Wykryło to porównanie stron CBOSA z plikiem NSA, w którym zdanie odrębne ma 1 836 orzeczeń
+  (np. `FSK 1107/04`, uchwała `II FPS 1/19`). Z `--fragment` pod oknami stoi wiersz, że orzeczenie ma też
+  zdanie odrębne.
+- Pole „Skarżony organ” z dwoma organami: strona CBOSA drukuje je ze znakiem `~` pośrodku; silnik podaje
+  teraz dwa organy osobno, tak samo jak przy treści z kopii.
+
+### CBOSA — filtry `szukaj` po haśle, akcie, przepisie, prawomocności i uzasadnieniu
+
+- Nowe opcje `--haslo`, `--akt`, `--przepis`, `--prawomocne` albo `--nieprawomocne` i `--z-uzasadnieniem`
+  korzystają z pól formularza CBOSA, których silnik dotąd nie wysyłał. Te same kryteria (poza prawomocnością)
+  działają w lokalnej kopii.
+- CBOSA odpowiada „Nie znaleziono orzeczeń” także wtedy, gdy nie zna podanej wartości. Po zerze silnik pyta
+  więc o każdą wartość `--haslo`, `--akt` i `--przepis` osobno; gdy CBOSA nie zna jej wcale, wynik to kod 2
+  z podpowiedzią formatu, a nie „zweryfikowane zero”.
+- Silnik ostrzega przy filtrach, które po cichu zawężają wynik: `--akt` z ogłoszeniem (ustawa o VAT jako
+  `Dz.U. 2004 nr 54 poz 535` — 22 951 trafień, po tytule — 74 361), `--akt` ze skrótem (`kpa` — 2 169,
+  `"Kodeks postępowania administracyjnego"` — 261 676) i filtry prawomocności (`--nieprawomocne` obejmuje
+  orzeczenia bez oznaczenia, `--prawomocne` je pomija). Liczby z pomiaru na żywej CBOSA 27.12.2026.
+
+### CBOSA — lista wyników
+
+- Pozycje listy mają `numer` rekordu (z `<table id="tab_…">`), ten sam co na stronie orzeczenia i w pliku
+  NSA. Po nim silnik paruje listę z kopią.
+- Pozycje mają `konczace` i dopisek „(niekończące postępowania)”. CBOSA wyświetla takie orzeczenia bledszym
+  kolorem; jej instrukcja podaje, że to orzeczenia nieprawomocne, ale pomiar tego nie potwierdził (10 z 10
+  bledszych pozycji ma w pliku NSA `konczace=N`, 26 z 26 pozostałych `T`; lista z filtrem „nieprawomocne”
+  wygląda jak lista prawomocnych). Lista nadal nie niesie prawomocności.
+
+### Pomiary (nowa ścieżka odczytu: plik bazy NSA)
+
+Wszystkie pomiary z 27–28.12.2026, na pliku NSA z 23.12.2026 i żywej CBOSA.
+
+- **Kopia a archiwum.** Niezależny skrypt porównał z archiwum wszystkie 2 363 394 orzeczenia i 1 991 023
+  sprawy kopii zbudowanej kodem tego wydania: 0 braków, 0 różnic metadanych, 23 635 paczek z treścią
+  zgodnych bajt w bajt, 801 371 par w tabeli powiązań zgodnych z polami spraw. 21 zapytań (11 o frazę, 10 po
+  polach) dało w kopii te same zbiory co przegląd całego archiwum metodą siłową (od 34 do 200 238 trafień).
+- **Plik a CBOSA — liczba orzeczeń** (33 zapytania o liczbę według sądu i roku, daty do 22.12.2026): CBOSA
+  2 437 064, plik 2 363 394 — brak 73 670 (3,0%). NSA 7,1% (w rocznikach 2004–2026 od 3,7 do 10,7%), WSA
+  w Warszawie 3,2%, WSA w Lublinie 0,2%, orzeczenia sprzed 2004 r. 5,6%.
+- **Sprawy bez orzeczeń.** Z 48 spraw, które plik zna bez żadnego orzeczenia (6 warstw według sądu i roku
+  wpływu), CBOSA miała orzeczenie w 47.
+- **Strony orzeczeń CBOSA a kopia** (180 stron z 18 list: po 40 z okresów „przed 2004” i 2004–2010, po 50
+  z 2011–2019 i od 2020 r.; NSA, ośrodki zamiejscowe NSA, WSA; wyroki, postanowienia, uchwały). Numer rekordu
+  z listy jest numerem na stronie w 180 ze 180. Plik zawiera 175 z tych orzeczeń (brak 4 z lat 2004–2010
+  i 1 z 2011–2019). Dla tych 175: tytuł zgodny w 175, sentencja w 159 ze 159, uzasadnienie w 137 ze 137, tezy
+  w 49 z 50 (różnica: jeden zbędny znak „^” w tekście pliku, `OPS 4/03`). Daty, sąd, sędziowie, symbole,
+  hasła, treść wyniku, powołane przepisy, publikacje i glosy są zgodne we wszystkich porównanych polach (od
+  3 do 175 na pole). „Skarżony organ” różni się w 2 ze 130: strona CBOSA drukuje dwa organy ze znakiem „~”.
+  Zdanie odrębne miały 3 strony i silnik go nie czytał; po poprawce treść dwóch stron pobranych ponownie
+  zgadza się z plikiem co do znaku.
+- **Pole „Sygn. powiązane”** (80 ze 175 orzeczeń ma powiązanie na stronie albo w pliku): te same sygnatury
+  w 55; w 20 strona CBOSA nie pokazuje nic, a plik podaje sygnaturę (orzeczenia sprzed 2011 r.); w 5 kopia
+  podaje dodatkowo inne sprawy wskazujące tę samą sprawę. Nie było orzeczenia, przy którym strona CBOSA
+  podaje sygnaturę nieobecną w kopii. Kopia wymienia wszystkie orzeczenia wskazanej sprawy, strona CBOSA
+  bywa, że tylko jedno.
+- **Potwierdzanie prawomocności** (`orzeczenie <numer> --potwierdz`; 18 orzeczeń, po 4–5 z każdego z czterech
+  okresów): w 18 z 18 silnik odszukał w CBOSA stronę tego samego rekordu i odczytał oznaczenie — 16
+  prawomocnych, 1 nieprawomocne, 1 bez oznaczenia.
+- **Zapytania po polach** (31: sąd, rodzaj, symbol, organ, sędzia, sygnatura, hasło, akt, przepis,
+  uzasadnienie): liczba trafień w kopii nigdy nie przekroczyła liczby CBOSA. Z 275 pozycji pierwszych stron
+  CBOSA plik zawiera 261, a wynik kopii 256; pięciu brakujących nie znalazły dwa zapytania po akcie
+  i przepisie o orzeczenia z drugiej połowy 2026 r. (6 z 9 i 8 z 10), którym plik nie nadał jeszcze
+  powołanych przepisów.
+- **Frazy** (pozycje pierwszych stron CBOSA obecne w pliku razem z uzasadnieniem): 30 fraz, na których
+  regułę odmiany dobierano — 183 ze 183; 24 frazy kontrolne — 191 z 201 (95%), a po dodaniu form słów
+  3-literowych, dobranym już na tej próbie, 199 z 201 (99%). Pierwsza wersja reguły (cudzysłów dosłownie,
+  słowa bez dwóch ostatnich liter) znajdowała 72% i 48%. Liczba trafień w kopii: od 0,83 do 2,79 liczby
+  CBOSA, mediana 0,97; przy 9 z 54 fraz zadziałał limit 3000 sprawdzanych orzeczeń.
+- **Świeże orzeczenia w pliku:** bez haseł i powołanych przepisów jest 74% orzeczeń z grudnia 2026 r., 43%
+  z listopada i 26% z października (starsze miesiące ok. 20%); bez uzasadnienia 77%, 51% i 30%.
+- **Powiązania:** w próbie 3000 spraw NSA sprawa WSA wskazywała z powrotem w 84%. Odczyt orzeczenia z kopii
+  razem z powiązaniami trwa poniżej 0,1 s.
+- **Budowa:** z archiwum na dysku 10 min 23 s, szczyt pamięci 0,6 GB. Prosto z serwera NSA (9–14 MB/s)
+  budowę przerwano po 4 min i wznowiono: `baza stan` pokazał kopię jako niegotową, zapytania działały jak
+  bez kopii, a wznowiony przebieg trwał 19 min 57 s. Kopia z sieci miała te same rekordy i paczki z treścią
+  co kopia z pliku (porównanie wykonane przed dodaniem tabeli powiązań).
+- **Awaria CBOSA** (odcięty dostęp do `orzeczenia.nsa.gov.pl`): `szukaj`, `sygnatura` i `orzeczenie <numer>`
+  oddają wynik z kopii z ostrzeżeniem, zero daje kod 2, `--strict orzeczenie` blokuje.
+- **Testy:** 170 nowych testów bez sieci (117 → 287), na Pythonie 3.8, 3.9 i 3.15.
+
+### Znane problemy
+
+- Do `docs/znane-problemy.md` doszły: luki pliku NSA względem CBOSA, sprawy bez orzeczeń, niepełne świeże
+  orzeczenia, brak prawomocności i części uzasadnień w pliku, opóźnienie kopii, przybliżona odmiana wyrazów
+  w kopii, różnice pola „Sygn. powiązane” między plikiem a stroną CBOSA, pominięte dotąd zdanie odrębne
+  (naprawione), pułapki filtrów formularza CBOSA, nieścisła instrukcja CBOSA o bledszym kolorze, niepełny
+  łańcuch certyfikatów serwera plików i awaria CBOSA z 27.12.2026.
+
+### Dokumentacja i zasady projektu
+
+- `SKILL.md` skilla CBOSA opisuje wiersz `Pokrycie:` i zasady dla modelu: „nie ma orzeczenia” tylko po
+  kodzie 1, wynik z kopii z zastrzeżeniem, prawomocność do potwierdzenia przed zacytowaniem, kopia tylko za
+  zgodą użytkownika. `references/api.md` opisuje plik NSA, kopię, regułę odmiany z pomiarami i nowe pola
+  formularza; zdanie, że NSA nie udostępnia zrzutów danych, jest usunięte. README ma opis kopii i host
+  `baza-orzeczenia.nsa.gov.pl` w wymaganiach.
+- `AGENTS.md`: nowa sekcja „Podział pracy” — analiza, pomiary, przegląd, dokumentacja i wydanie w sesji
+  głównej, implementacja kodu i testów przez agentów uruchamianych przez sesję główną.
+
 ## 2.7.2 — 2026-12-14
 
 ### ELI — wyszukiwanie, gdy zapora Sejmu odrzuca wyszukiwarkę (zgłoszenie #26)

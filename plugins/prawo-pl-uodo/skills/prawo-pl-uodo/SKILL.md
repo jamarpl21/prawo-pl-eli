@@ -1,6 +1,6 @@
 ---
 name: prawo-pl-uodo
-version: 2.7.2
+version: 2.8.0
 description: >-
   Odpytuje OFICJALNE API Portalu Orzeczeń UODO (orzeczenia.uodo.gov.pl) — decyzje Prezesa
   Urzędu Ochrony Danych Osobowych: kary pieniężne za naruszenia RODO, upomnienia, nakazy,
@@ -54,7 +54,7 @@ UODO="${CLAUDE_PLUGIN_ROOT}/skills/prawo-pl-uodo/scripts/uodo.py"
 #    sprawdzana w kodzie przed zapisem i przed każdym uruchomieniem; niezgodna = helper nie startuje.
 [ -f "$UODO" ] || UODO=$(python3 - <<'EOF'
 import hashlib, os, sys, urllib.request
-WERSJA, SHA256 = "2.7.2", "47e95b6781040e47e9f3a56bd7fe1b5a6353318e8bb3262ff2708ec888f9a929"
+WERSJA, SHA256 = "2.8.0", "8fb84ce14324f17f9d1d7d67414b8e5051bc04fe28a470719ba3e8fce532dc0c"
 URL = f"https://raw.githubusercontent.com/jamarpl21/prawo-pl-eli/v{WERSJA}/plugins/prawo-pl-uodo/skills/prawo-pl-uodo/scripts/uodo.py"
 p = os.path.join(os.environ.get("TMPDIR", "/tmp"), f"prawo-pl-uodo-{WERSJA}", "uodo.py")
 try:

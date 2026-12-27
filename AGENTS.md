@@ -24,6 +24,11 @@ blokuje wydanie bez wpisu dla wydawanej wersji.
 - Nowy znany problem dopisz w tym samym wydaniu, w którym go wykryto — także wtedy, gdy nie da się go naprawić.
 - Punkt usuń dopiero po naprawie potwierdzonej testem i wpisem w `CHANGELOG.md`. Przed wydaniem zaktualizuj numer wersji i datę w nagłówku listy.
 
+## Podział pracy
+
+- Analiza, planowanie, pomiary, przegląd zmian, dokumentacja i zarządzanie wydaniem należą do sesji głównej (model Fable).
+- Implementację kodu i testów wykonują agenci Opus uruchamiani przez sesję główną. Sesja główna daje im dokładny opis zadania, a ich wynik sprawdza sama przed włączeniem do wydania.
+
 ## Repozytorium publiczne
 
 - Nie wpisuj do kodu, dokumentacji, commitów ani opisów na GitHubie nazw prywatnych projektów ani lokalnych ścieżek.

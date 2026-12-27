@@ -28,7 +28,7 @@ Repo zawiera dziewięć bliźniaczych pluginów/skilli (wspólny marketplace `gi
 | **prawo-eu-eurlex** | [CELLAR/EUR-Lex](https://publications.europa.eu/webapi/rdf/sparql) | prawo UE: rozporządzenia, dyrektywy, wersje skonsolidowane (CELEX) |
 | **prawo-pl-saos** | [API SAOS](https://www.saos.org.pl/api) | polskie orzecznictwo: SN, TK, sądy powszechne, KIO |
 | **prawo-pl-orzeczenia-ms** | [Portal Orzeczeń MS](https://orzeczenia.ms.gov.pl) (HTML/RSS) | orzeczenia SA/SO/SR u źródła, metryka, pełna treść, PDF i RSS |
-| **prawo-pl-cbosa** | [CBOSA](https://orzeczenia.nsa.gov.pl) (brak API — scraping) | orzecznictwo sądów administracyjnych: NSA + 16 WSA |
+| **prawo-pl-cbosa** | [CBOSA](https://orzeczenia.nsa.gov.pl) (brak API — scraping) i urzędowy plik bazy NSA (opcjonalna lokalna kopia) | orzecznictwo sądów administracyjnych: NSA + 16 WSA |
 | **prawo-pl-uodo** | [API Portalu Orzeczeń UODO](https://orzeczenia.uodo.gov.pl/api-doc/) | decyzje Prezesa UODO (RODO): kary, upomnienia, nakazy |
 | **prawo-pl-eureka** | [EUREKA Ministerstwa Finansów](https://eureka.mf.gov.pl) (API strony, bez dokumentacji MF) | interpretacje podatkowe (indywidualne, ogólne, JST, zmiany), objaśnienia podatkowe, WIS, WIA |
 | **prawo-pl-rejestr-umow** | [API Centralnego Rejestru Umów](https://rejestrumow.gov.pl) | umowy jednostek sektora finansów publicznych (JSFP) od 1.07.2026 |
@@ -168,7 +168,34 @@ oficjalnego API**, więc silnik `cbosa.py` czyta publiczne strony HTML (read-onl
 - skakać między instancjami po **sygnaturach powiązanych** (WSA ↔ NSA tej samej sprawy),
 - wyciąć fragment długiego uzasadnienia: `orzeczenie <doc_id> --fragment "art. 116"`,
 - odszukać orzeczenie po **sygnaturze** — z ostrzeżeniem, gdy CBOSA dopasuje kilka różnych spraw
-  (`sygnatura SA/Wa 1/20` bez numeru wydziału to 8 spraw z wydziałów I–VIII WSA w Warszawie).
+  (`sygnatura SA/Wa 1/20` bez numeru wydziału to 8 spraw z wydziałów I–VIII WSA w Warszawie),
+- zawęzić wyszukiwanie po **haśle tematycznym, powołanym akcie i przepisie**, prawomocności i tym, czy
+  orzeczenie ma uzasadnienie: `szukaj --akt "podatek od towarów i usług" --przepis "art. 86 ust. 1" --od 2026`.
+
+**Lokalna kopia bazy (od 2.8.0).** Wyszukiwarka CBOSA bywa niedostępna, a od 23.12.2026 NSA udostępnia całą
+bazę jako plik do pobrania. `baza zbuduj` robi z niego jeden plik na dysku (pobranie 9,1 GB, plik 13,4 GB,
+budowa ok. 10 minut plus czas pobierania) z pełną treścią 2,36 mln orzeczeń i indeksem do wyszukiwania.
+Kopia jest opcjonalna i nigdy nie powstaje bez polecenia użytkownika. Zasada działania:
+
+- gdy CBOSA odpowiada, lista wyników zawsze pochodzi z CBOSA; kopia dopisuje przy każdej pozycji, czy jej
+  pełną treść można przeczytać bez sieci (`orzeczenie <numer>`), i podaje drugą liczbę trafień;
+- gdy CBOSA nie odpowiada, `szukaj`, `sygnatura` i `orzeczenie` oddają wynik z kopii — z datą stanu
+  i ostrzeżeniem, że lista może być niepełna; treść orzeczenia z kopii pokazuje orzeczenia powiązane
+  w obie strony (WSA ↔ NSA), także wtedy, gdy plik zapisał powiązanie tylko przy jednej ze spraw;
+- każdy wynik zaczyna się wierszem `Pokrycie:` (w JSON pole `pokrycie`: `cbosa`, `cbosa+kopia`, `kopia`,
+  `pamiec`), a „nie ma orzeczenia” (kod 1) pada tylko po zerze potwierdzonym przez CBOSA — zero w kopii to
+  kod 2;
+- plik NSA nie ma prawomocności, więc treść z kopii jest oznaczona „prawomocność NIEPOTWIERDZONA”, dopóki
+  `orzeczenie <numer> --potwierdz` nie pobierze strony CBOSA; `--strict` bez potwierdzenia blokuje.
+
+Plik NSA jest niepełny: ma o 3,0% mniej orzeczeń niż wyszukiwarka CBOSA (2 363 394 wobec 2 437 064; orzeczeń
+NSA o 7,1% mniej — pomiar 27.12.2026), a orzeczenia z ostatnich dwóch miesięcy przed dniem pliku w większości
+nie mają jeszcze uzasadnienia, haseł ani powołanych przepisów. Odmianę wyrazów kopia tylko przybliża: w dwóch
+próbach (30 i 24 frazy) znalazła 183 ze 183 i 199 z 201 pozycji pierwszych stron CBOSA obecnych w pliku, ale
+liczba trafień wynosiła od 0,83 do 2,79 liczby CBOSA. Dlatego wynik z samej kopii nigdy nie jest
+dowodem, że orzeczenia nie ma. Orzeczenia pobrane z CBOSA silnik zapisuje też w małej pamięci podręcznej
+(limit 200 MB), z której przy awarii odda orzeczenie o znanym `doc_id` albo sygnaturze — nigdy wynik
+wyszukiwania.
 
 ## prawo-pl-uodo
 
@@ -246,7 +273,8 @@ Wszystkie skille są w otwartym standardzie **[Agent Skills](https://agentskills
   pdftotext silnik sięga po tekst zastępczy z głośnym ostrzeżeniem albo odsyła do `--pdf`, a `--strict`
   takiego wyniku nie przepuszcza.
 - dostęp do internetu (`api.sejm.gov.pl`, hosty e-dzienników wojewódzkich, `publications.europa.eu`,
-  `www.saos.org.pl`, `orzeczenia.ms.gov.pl`, `orzeczenia.nsa.gov.pl`, `orzeczenia.uodo.gov.pl`, `eureka.mf.gov.pl`, `rejestrumow.gov.pl`)
+  `www.saos.org.pl`, `orzeczenia.ms.gov.pl`, `orzeczenia.nsa.gov.pl`, `orzeczenia.uodo.gov.pl`, `eureka.mf.gov.pl`, `rejestrumow.gov.pl`;
+  dla lokalnej kopii bazy NSA dodatkowo `baza-orzeczenia.nsa.gov.pl` i 18 GB wolnego miejsca na dysku)
 
 ## Instalacja
 
@@ -330,9 +358,9 @@ Każdy tag `v*` publikuje po jednym zipie na plugin w GitHub Releases
 dla każdego z dziewięciu pluginów):
 
 ```bash
-claude --plugin-dir ./prawo-pl-saos-v2.7.2.zip
+claude --plugin-dir ./prawo-pl-saos-v2.8.0.zip
 # albo zdalnie, bez pobierania:
-claude --plugin-url https://github.com/jamarpl21/prawo-pl-eli/releases/download/v2.7.2/prawo-pl-saos-v2.7.2.zip
+claude --plugin-url https://github.com/jamarpl21/prawo-pl-eli/releases/download/v2.8.0/prawo-pl-saos-v2.8.0.zip
 ```
 
 ## Użycie jako samodzielne CLI (bez żadnego LLM-a)
@@ -379,7 +407,8 @@ Dwie flagi globalne, w każdym silniku, działają przed komendą i po niej:
     znowelizowanego (daty stosowania w CELLAR są wtedy nieaktualne);
   - **SAOS:** zakres dat poza końcem zbioru SN (22.06.2016) / TK (9.12.2015) / KIO (6.09.2018) —
     granica potwierdzana na żywo; **CBOSA:** treść bez weryfikacji TLS, orzeczenie **nieprawomocne** lub
-    bez potwierdzonej prawomocności; **UODO:** decyzja bez pełnej treści, decyzja **uchylona przez sąd**;
+    bez potwierdzonej prawomocności (także treść z lokalnej kopii, której strona CBOSA nie potwierdziła,
+    i treść z pamięci podręcznej), lista z samej lokalnej kopii starszej niż 14 dni; **UODO:** decyzja bez pełnej treści, decyzja **uchylona przez sąd**;
   - **EUREKA:** informacja bez treści, **uchylona** wyrokiem, zmieniona, wygaszona, ze statusem innym niż
     „Aktualna” albo wskazana jako zmieniana przez inny dokument (komentarz BIP, `INFORMACJA_ZMIENIAJACA`,
     wyszukiwanie odwrotne);
@@ -464,9 +493,10 @@ SAOS spłaszcza indeksy górne (art. 417¹ → „4171") — silnik ostrzega; w 
 
 | Komenda | Opis | Przykład |
 |---|---|---|
-| `szukaj` | orzeczenia po frazie/sądzie/sygnaturze/symbolu/organie (`--organ`)/sędzim/dacie | `szukaj "odpowiedzialność członków zarządu" --sad NSA --od 2024-01-01` |
-| `orzeczenie` | pełne orzeczenie po doc_id (metadane, sentencja, uzasadnienie, powołane przepisy); `--fragment` | `orzeczenie 8889489BE0 --fragment "art. 116"` |
+| `szukaj` | orzeczenia po frazie/sądzie/sygnaturze/symbolu/organie (`--organ`)/sędzim/dacie, haśle (`--haslo`), powołanym akcie i przepisie (`--akt`, `--przepis`), prawomocności (`--prawomocne`/`--nieprawomocne`), `--z-uzasadnieniem` | `szukaj "odpowiedzialność członków zarządu" --sad NSA --od 2024-01-01` |
+| `orzeczenie` | pełne orzeczenie po doc_id albo po numerze rekordu z lokalnej kopii (metadane, tezy, sentencja, uzasadnienie, zdanie odrębne, powołane przepisy); `--fragment`, `--potwierdz` | `orzeczenie 8889489BE0 --fragment "art. 116"` |
 | `sygnatura` | szybkie odszukanie po sygnaturze | `sygnatura II FSK 2870/18` |
+| `baza` | lokalna kopia całej bazy z urzędowego pliku NSA: `zbuduj` (`--katalog`, `--plik`), `stan`, `aktualizuj`, `usun` | `baza zbuduj --katalog /Volumes/Dane/cbosa` |
 
 `--sad`: `NSA` albo `"WSA <miasto>"` (16 miast). CBOSA nie ma API — silnik czyta publiczne strony
 HTML z throttlingiem ≥0,5 s (zmiana układu stron może wymagać aktualizacji). Wielkość strony
@@ -474,8 +504,14 @@ wyników: stałe 10 (`--strona N`). `orzeczenie` podaje **prawomocność** (flag
 gdy orzeczenie jest nieprawomocne (mogło zostać uchylone — zob. orzeczenia powiązane WSA ↔ NSA), a także
 przy orzeczeniu WSA oznaczonym jako prawomocne, z którym CBOSA wiąże wyrok NSA (CBOSA oznacza takie
 orzeczenia niekonsekwentnie). `sygnatura` ostrzega, gdy trafienia to różne sprawy albo kilka orzeczeń jednej sprawy.
-Kod wyjścia 1 tylko przy zweryfikowanym braku; zero dla numeru decyzji organu (CBOSA go anonimizuje)
-i `--fragment` przy orzeczeniu bez uzasadnienia to kod 2.
+Kod wyjścia 1 tylko przy braku zweryfikowanym w CBOSA; zero dla numeru decyzji organu (CBOSA go anonimizuje),
+zero przy nierozpoznanej wartości `--haslo`/`--akt`/`--przepis`, `--fragment` przy orzeczeniu bez uzasadnienia
+i każdy brak stwierdzony tylko w danych lokalnych (kopia, pamięć podręczna) to kod 2.
+`--zrodlo auto|siec|kopia` wybiera źródło dla jednego zapytania: `auto` (domyślnie) pyta CBOSA i uzupełnia
+wynik lokalną kopią, a samej kopii używa tylko przy awarii CBOSA; `siec` pomija kopię; `kopia` nie wysyła
+żadnego żądania do sieci. Pierwszy wiersz wyniku (`Pokrycie:`) mówi, skąd są dane. Kopia leży domyślnie
+w `~/.prawo-pl-cbosa/baza/` (zmienne `CBOSA_BAZA`, `CBOSA_DANE`), pamięć podręczna pobranych orzeczeń
+w `~/.prawo-pl-cbosa/pamiec.sqlite` (`CBOSA_PAMIEC_MB`, wyłącznik `CBOSA_BEZ_PAMIECI=1`).
 
 ### uodo.py (decyzje Prezesa UODO — RODO)
 
@@ -606,7 +642,7 @@ docs/                                    # raport audytu merytorycznego, lista z
 
 ## Wersjonowanie
 
-Wszystkie pluginy są wersjonowane **razem (lockstep)** — jedna wersja (obecnie **2.7.2**) zadeklarowana
+Wszystkie pluginy są wersjonowane **razem (lockstep)** — jedna wersja (obecnie **2.8.0**) zadeklarowana
 we wszystkich miejscach, identyczna; `tools/validate.py` wymusza to w CI:
 
 - `plugins/<plugin>/.claude-plugin/plugin.json` i `.codex-plugin/plugin.json` (pole `version`) — wszystkie pluginy,
@@ -691,6 +727,9 @@ raportu.
   prawo-pl-cbosa), świeżość bywa opóźniona, a do dosłownego cytatu zweryfikuj orzeczenie w portalu właściwego sądu.
 - **CBOSA nie ma API** — skill prawo-pl-cbosa czyta publiczne strony HTML (scraping, read-only, z throttlingiem);
   zmiana układu stron może chwilowo zepsuć parsowanie. Baza ma charakter informacyjno-edukacyjny (anonimizacja).
+- **Lokalna kopia bazy NSA nie zastępuje CBOSA** — plik NSA nie ma prawomocności, pomija ok. 3% orzeczeń
+  (orzeczeń NSA ok. 7%) i jest zawsze starszy od wyszukiwarki. Wynik z samej kopii to „stan na dzień pliku, kompletność
+  niepotwierdzona”; przed zacytowaniem potwierdź orzeczenie w CBOSA.
 - **Portal orzeczeń UODO jest młody (2025)** — starsze decyzje pojawiają się sukcesywnie; brak decyzji
   w portalu ≠ jej nieistnienie. Sprawdzaj status (prawomocna/nieprawomocna).
 - **API EUREKA nie ma publicznej dokumentacji Ministerstwa Finansów** — to backend strony eureka.mf.gov.pl;
