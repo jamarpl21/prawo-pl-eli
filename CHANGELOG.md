@@ -7,10 +7,10 @@
 - README ma dwie nowe części. „Aktualizacja do 2.8.0” mówi, że po aktualizacji nie trzeba nic robić, i wylicza
   trzy zmiany w skillu CBOSA, które zachodzą same (wiersz `Pokrycie:`, pamięć podręczna, nowe filtry
   i zdanie odrębne). „Budowa lokalnej kopii bazy NSA” opisuje krok po kroku, jak wydać polecenie
-  `baza zbuduj`: w terminalu (pobranie silnika z tagu wydania, budowa, sprawdzenie `baza stan`) albo zwykłym
-  zdaniem w rozmowie z agentem. Dotąd README podawało samą nazwę polecenia, bez wskazania, gdzie je wpisać.
-  Oba sposoby sprawdzone 28.12.2026: silnik pobrany z tagu `v2.8.0` ma sumę zgodną z `SKILL.md` i widzi
-  kopię w `~/.prawo-pl-cbosa`; w jednej próbie agent (Claude Code, model Sonnet) po zdaniu „Zbuduj lokalną
+  `baza zbuduj`: w terminalu (silnik z zainstalowanego pluginu Claude Code, ze sklonowanego repo albo
+  pobrany z tagu wydania; budowa; sprawdzenie `baza stan`) albo zwykłym zdaniem w rozmowie z agentem. Dotąd README podawało samą nazwę polecenia, bez wskazania, gdzie je wpisać.
+  Oba sposoby sprawdzone 28.12.2026: silnik z katalogu pluginów Claude Code i silnik pobrany z tagu `v2.8.0`
+  mają sumę zgodną z `SKILL.md` i widzą kopię w `~/.prawo-pl-cbosa`; w jednej próbie agent (Claude Code, model Sonnet) po zdaniu „Zbuduj lokalną
   kopię bazy NSA dla skilla CBOSA” wskazał polecenie `cbosa.py baza zbuduj` i pytania o zgodę.
 
 ## 2.8.0 — 2026-12-28

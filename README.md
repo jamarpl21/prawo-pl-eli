@@ -212,24 +212,46 @@ Zanim zaczniesz, sprawdź trzy rzeczy:
 **Sposób 1: terminal (zalecany).** Pobieranie trwa od kilkunastu minut wzwyż, a terminal pokazuje postęp
 i nie przerywa długiego polecenia.
 
-1. Pobierz silnik w wersji 2.8.0 do dowolnego katalogu. Adres jest podzielony na krótkie wiersze, bo wiersz
-   dłuższy niż okno terminala łamie się przy kopiowaniu, a ucięty adres daje błąd 404:
+1. Ustaw zmienną `C` na ścieżkę silnika `cbosa.py` w wersji 2.8.0. Wybierz jeden wariant:
+
+   - **Plugin zainstalowany w Claude Code.** Silnik jest już na dysku, w katalogu pluginów Claude Code, więc
+     nic nie pobierasz:
+
+     ```bash
+     C=~/.claude/plugins/cache/gibek-skills/prawo-pl-cbosa
+     C=$C/2.8.0/skills/prawo-pl-cbosa/scripts/cbosa.py
+     ```
+
+   - **Sklonowane repo.** W głównym katalogu repo:
+
+     ```bash
+     C=plugins/prawo-pl-cbosa/skills/prawo-pl-cbosa/scripts/cbosa.py
+     ```
+
+   - **Inne narzędzie albo brak pliku.** Pobierz ten sam plik z tagu wydania do bieżącego katalogu. Adres
+     jest podzielony na krótkie wiersze, bo wiersz dłuższy niż okno terminala łamie się przy kopiowaniu,
+     a ucięty adres daje błąd 404:
+
+     ```bash
+     R=https://raw.githubusercontent.com/jamarpl21
+     R=$R/prawo-pl-eli/v2.8.0/plugins/prawo-pl-cbosa
+     curl -fsSLO $R/skills/prawo-pl-cbosa/scripts/cbosa.py
+     C=cbosa.py
+     ```
+
+   Sprawdź, że silnik odpowiada:
 
    ```bash
-   R=https://raw.githubusercontent.com/jamarpl21
-   R=$R/prawo-pl-eli/v2.8.0/plugins/prawo-pl-cbosa
-   curl -fsSLO $R/skills/prawo-pl-cbosa/scripts/cbosa.py
+   python3 "$C" --version
    ```
 
-   Polecenie nic nie wypisuje, a w katalogu pojawia się plik `cbosa.py`.
-
-   Jeśli masz sklonowane repo, pomiń ten krok i w kolejnych użyj
-   `plugins/prawo-pl-cbosa/skills/prawo-pl-cbosa/scripts/cbosa.py`.
+   Polecenie ma wypisać `cbosa.py 2.8.0`. Jeśli zgłasza brak pliku, użyj wariantu z pobraniem. Kolejne kroki
+   wykonaj w tym samym oknie terminala, bo zmienna `C` istnieje tylko w nim.
 
 2. Zbuduj kopię:
 
    ```bash
-   python3 cbosa.py baza zbuduj
+   python3 "$C" baza zbuduj
    ```
 
    Silnik drukuje postęp (procent, pobrane GB, szacowany czas) i kończy wierszem `Budowa zakończona w …`.
@@ -239,7 +261,7 @@ i nie przerywa długiego polecenia.
 3. Sprawdź wynik:
 
    ```bash
-   python3 cbosa.py baza stan
+   python3 "$C" baza stan
    ```
 
    Pierwszy wiersz ma brzmieć `Lokalna kopia bazy NSA: gotowa, stan na RRRR-MM-DD`. Jeśli budowa została
@@ -250,8 +272,8 @@ i nie przerywa długiego polecenia.
 
 > Zbuduj lokalną kopię bazy NSA dla skilla CBOSA.
 
-Agent sam dobiera polecenie (`cbosa.py baza zbuduj`), a skill każe mu najpierw podać rozmiar pobrania
-i zapytać o zgodę. Jedno polecenie agenta ma jednak limit czasu (w Claude Code najwyżej 10 minut na
+Agent uruchamia silnik z zainstalowanego pluginu (`cbosa.py baza zbuduj`), a skill każe mu najpierw podać
+rozmiar pobrania i zapytać o zgodę. Jedno polecenie agenta ma jednak limit czasu (w Claude Code najwyżej 10 minut na
 pierwszym planie), a pobieranie zwykle trwa dłużej. Poproś więc o uruchomienie budowy w tle albo zbuduj
 kopię w terminalu.
 
