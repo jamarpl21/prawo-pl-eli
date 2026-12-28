@@ -197,6 +197,72 @@ dowodem, że orzeczenia nie ma. Orzeczenia pobrane z CBOSA silnik zapisuje też 
 (limit 200 MB), z której przy awarii odda orzeczenie o znanym `doc_id` albo sygnaturze — nigdy wynik
 wyszukiwania.
 
+### Budowa lokalnej kopii bazy NSA
+
+`baza zbuduj` to polecenie silnika `cbosa.py`, a nie tekst do wpisania w rozmowie z agentem. Kopię możesz
+zbudować na dwa sposoby. W obu trafia do `~/.prawo-pl-cbosa/baza/` i zainstalowany plugin znajduje ją tam
+sam, bez żadnych ustawień.
+
+Zanim zaczniesz, sprawdź trzy rzeczy:
+
+- na dysku jest 18 GB wolnego miejsca (pobranie 9,1 GB, gotowy plik 13,4 GB),
+- masz `python3` i dostęp do hosta `baza-orzeczenia.nsa.gov.pl`,
+- nie pracujesz w piaskownicy (Cowork, czat z code execution) — tam kopia nie przetrwa sesji.
+
+**Sposób 1: terminal (zalecany).** Pobieranie trwa od kilkunastu minut wzwyż, a terminal pokazuje postęp
+i nie przerywa długiego polecenia.
+
+1. Pobierz silnik w wersji 2.8.0 do dowolnego katalogu. Adres jest podzielony na krótkie wiersze, bo wiersz
+   dłuższy niż okno terminala łamie się przy kopiowaniu, a ucięty adres daje błąd 404:
+
+   ```bash
+   R=https://raw.githubusercontent.com/jamarpl21
+   R=$R/prawo-pl-eli/v2.8.0/plugins/prawo-pl-cbosa
+   curl -fsSLO $R/skills/prawo-pl-cbosa/scripts/cbosa.py
+   ```
+
+   Polecenie nic nie wypisuje, a w katalogu pojawia się plik `cbosa.py`.
+
+   Jeśli masz sklonowane repo, pomiń ten krok i w kolejnych użyj
+   `plugins/prawo-pl-cbosa/skills/prawo-pl-cbosa/scripts/cbosa.py`.
+
+2. Zbuduj kopię:
+
+   ```bash
+   python3 cbosa.py baza zbuduj
+   ```
+
+   Silnik drukuje postęp (procent, pobrane GB, szacowany czas) i kończy wierszem `Budowa zakończona w …`.
+   Żeby kopia leżała na innym dysku, dodaj `--katalog KATALOG`, gdzie `KATALOG` to ścieżka katalogu na tym
+   dysku; silnik zapamiętuje ten wybór.
+
+3. Sprawdź wynik:
+
+   ```bash
+   python3 cbosa.py baza stan
+   ```
+
+   Pierwszy wiersz ma brzmieć `Lokalna kopia bazy NSA: gotowa, stan na RRRR-MM-DD`. Jeśli budowa została
+   przerwana, powtórz krok 2: silnik pobiera archiwum od początku, ale pomija paczki już wczytane. Dopóki
+   budowa nie jest skończona, zapytania działają tak, jakby kopii nie było.
+
+**Sposób 2: rozmowa z agentem.** Napisz zwykłym zdaniem, czego chcesz, na przykład:
+
+> Zbuduj lokalną kopię bazy NSA dla skilla CBOSA.
+
+Agent sam dobiera polecenie (`cbosa.py baza zbuduj`), a skill każe mu najpierw podać rozmiar pobrania
+i zapytać o zgodę. Jedno polecenie agenta ma jednak limit czasu (w Claude Code najwyżej 10 minut na
+pierwszym planie), a pobieranie zwykle trwa dłużej. Poproś więc o uruchomienie budowy w tle albo zbuduj
+kopię w terminalu.
+
+Po zbudowaniu kopii te same dwa sposoby służą do pozostałych poleceń:
+
+- `baza aktualizuj` — buduje kopię od nowa, gdy NSA wyda nowszy plik pełny (zapowiedziany raz w miesiącu).
+  Kopia starsza niż 8 dni dostaje ostrzeżenie w każdym wyniku, a przy starszej niż 14 dni `--strict` blokuje
+  listę wyników z samej kopii.
+- `baza stan` — pokazuje, czy kopia jest gotowa, z jakiego dnia i ile zajmuje.
+- `baza usun` — usuwa kopię z dysku.
+
 ## prawo-pl-uodo
 
 Piąty skill: **decyzje Prezesa UODO** (kary za naruszenia RODO, upomnienia, nakazy) z **oficjalnego
@@ -362,6 +428,27 @@ claude --plugin-dir ./prawo-pl-saos-v2.8.0.zip
 # albo zdalnie, bez pobierania:
 claude --plugin-url https://github.com/jamarpl21/prawo-pl-eli/releases/download/v2.8.0/prawo-pl-saos-v2.8.0.zip
 ```
+
+### Aktualizacja do 2.8.0
+
+Aktualizację uruchamia `/plugin marketplace update` (Claude Code) albo `codex plugin marketplace upgrade`
+(Codex); w Claude Desktop wystarczą włączone auto-aktualizacje marketplace'u. Po aktualizacji nie trzeba nic
+robić: wszystkie skille działają jak dotąd. Wersja 2.8.0 zmienia tylko skill `prawo-pl-cbosa`; pozostałe
+osiem pluginów dostało sam nowy numer wersji.
+
+W `prawo-pl-cbosa` trzy rzeczy zmieniają się bez Twojego udziału:
+
+- Każdy wynik `szukaj`, `sygnatura` i `orzeczenie` zaczyna się wierszem `Pokrycie:`, który mówi, skąd wynik
+  pochodzi. Jeśli czytasz wynik tekstowy własnym skryptem, uwzględnij ten nowy pierwszy wiersz; pola `--json`
+  sprzed 2.8.0 są bez zmian.
+- Orzeczenia pobrane z CBOSA zapisują się w pamięci podręcznej w `~/.prawo-pl-cbosa` (limit 200 MB, zmienna
+  `CBOSA_PAMIEC_MB`). Żeby ją wyłączyć, ustaw zmienną środowiska `CBOSA_BEZ_PAMIECI=1` w powłoce, z której
+  uruchamiasz agenta, na przykład wierszem `export CBOSA_BEZ_PAMIECI=1` w `~/.zshrc`.
+- `orzeczenie` oddaje także zdanie odrębne, a `szukaj` ma nowe filtry: `--haslo`, `--akt`, `--przepis`,
+  `--prawomocne`, `--nieprawomocne` i `--z-uzasadnieniem`.
+
+Lokalna kopia bazy NSA jest opcjonalna i nie powstaje sama. Jak ją zbudować:
+[Budowa lokalnej kopii bazy NSA](#budowa-lokalnej-kopii-bazy-nsa).
 
 ## Użycie jako samodzielne CLI (bez żadnego LLM-a)
 
