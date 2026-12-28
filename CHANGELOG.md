@@ -2,16 +2,37 @@
 
 ## Niewydane
 
+## 2.8.1 — 2026-12-28
+
+### CBOSA — budowa lokalnej kopii w tle
+
+- `SKILL.md` każe agentowi uruchamiać `baza zbuduj` i `baza aktualizuj` w tle, a nie na pierwszym planie.
+  Budowa z sieci trwa co najmniej kilkanaście minut, a jedno polecenie agenta ma limit czasu (w Claude Code
+  najwyżej 10 minut na pierwszym planie). Polecenie zabite przez limit zostawiało budowę przerwaną, a ponowione
+  pobierało archiwum od początku, więc budowa zlecona agentowi mogła się nie skończyć. Instrukcja mówi też, jak
+  czytać `baza stan` („Budowa w toku”, „Budowa przerwana”, „gotowa”), zakazuje drugiej równoległej budowy
+  i każe podać użytkownikowi polecenie do jego terminala, gdy agent nie może zostawić procesu w tle.
+- Sprawdzone 28.12.2026 na silniku: budowa uruchomiona w tle daje w `baza stan` wiersz „Budowa w toku”; druga
+  równoległa budowa kończy się kodem 2 („plik roboczy … jest zajęty — trwa już inna budowa kopii”); po zabiciu
+  procesu sygnałem `baza stan` pokazuje „Budowa przerwana, wczytano ok. 4,1% archiwum”.
+- Sprawdzone w jednej próbie z agentem (Claude Code, model Sonnet, bez dostępu do powłoki): po zmianie agent
+  planuje `baza zbuduj` z `run_in_background` i kontrolę `baza stan` przed startem i po nim; przed zmianą plan
+  nie wspominał o tle. Budowy uruchomionej rzeczywiście przez agenta nie sprawdzano.
+
 ### Dokumentacja
 
-- README ma dwie nowe części. „Aktualizacja do 2.8.0” mówi, że po aktualizacji nie trzeba nic robić, i wylicza
-  trzy zmiany w skillu CBOSA, które zachodzą same (wiersz `Pokrycie:`, pamięć podręczna, nowe filtry
-  i zdanie odrębne). „Budowa lokalnej kopii bazy NSA” opisuje krok po kroku, jak wydać polecenie
-  `baza zbuduj`: w terminalu (silnik z zainstalowanego pluginu Claude Code, ze sklonowanego repo albo
-  pobrany z tagu wydania; budowa; sprawdzenie `baza stan`) albo zwykłym zdaniem w rozmowie z agentem. Dotąd README podawało samą nazwę polecenia, bez wskazania, gdzie je wpisać.
-  Oba sposoby sprawdzone 28.12.2026: silnik z katalogu pluginów Claude Code i silnik pobrany z tagu `v2.8.0`
-  mają sumę zgodną z `SKILL.md` i widzą kopię w `~/.prawo-pl-cbosa`; w jednej próbie agent (Claude Code, model Sonnet) po zdaniu „Zbuduj lokalną
-  kopię bazy NSA dla skilla CBOSA” wskazał polecenie `cbosa.py baza zbuduj` i pytania o zgodę.
+- README ma dwie nowe części. „Aktualizacja z wersji 2.7.x lub starszej” mówi, że po aktualizacji nie trzeba
+  nic robić, i wylicza trzy zmiany w skillu CBOSA, które zachodzą same (wiersz `Pokrycie:`, pamięć podręczna,
+  nowe filtry i zdanie odrębne). „Budowa lokalnej kopii bazy NSA” opisuje krok po kroku, jak wydać polecenie
+  `baza zbuduj`: w terminalu (silnik z zainstalowanego pluginu Claude Code, ze sklonowanego repo albo pobrany
+  z tagu wydania; budowa; sprawdzenie `baza stan`) albo zwykłym zdaniem w rozmowie z agentem. Dotąd README
+  podawało samą nazwę polecenia, bez wskazania, gdzie je wpisać.
+- Polecenia w tej części mają krótkie wiersze (najdłuższy 63 znaki). Jednowierszowe polecenie z pełnym
+  adresem pliku miało 137 znaków i łamało się przy kopiowaniu z terminala, a ucięty adres dawał błąd 404.
+- Oba sposoby sprawdzone 28.12.2026: silnik z katalogu pluginów Claude Code i silnik pobrany z tagu `v2.8.0`
+  mają sumę zgodną z `SKILL.md` i widzą kopię w `~/.prawo-pl-cbosa`; w jednej próbie agent (Claude Code, model
+  Sonnet) po zdaniu „Zbuduj lokalną kopię bazy NSA dla skilla CBOSA” wskazał polecenie `cbosa.py baza zbuduj`
+  i pytania o zgodę.
 
 ## 2.8.0 — 2026-12-28
 

@@ -1,6 +1,6 @@
 ---
 name: prawo-pl-cbosa
-version: 2.8.0
+version: 2.8.1
 description: >-
   Przeszukuje CBOSA — Centralną Bazę Orzeczeń Sądów Administracyjnych (orzeczenia.nsa.gov.pl):
   wyroki, postanowienia i uchwały NSA oraz 16 WSA (~2,4 mln orzeczeń od 2004 r.). Używaj przy
@@ -68,7 +68,7 @@ CBOSA="${CLAUDE_PLUGIN_ROOT}/skills/prawo-pl-cbosa/scripts/cbosa.py"
 #    sprawdzana w kodzie przed zapisem i przed każdym uruchomieniem; niezgodna = helper nie startuje.
 [ -f "$CBOSA" ] || CBOSA=$(python3 - <<'EOF'
 import hashlib, os, sys, urllib.request
-WERSJA, SHA256 = "2.8.0", "9c5d465ef5c516b2956177aa62dd7b016fa55fb5bf901126730164c533fa7f6e"
+WERSJA, SHA256 = "2.8.1", "23c82d5d0b86efe293dea0c50511c533b7b3cc2748551f77cf0a6bc02452a6d3"
 URL = f"https://raw.githubusercontent.com/jamarpl21/prawo-pl-eli/v{WERSJA}/plugins/prawo-pl-cbosa/skills/prawo-pl-cbosa/scripts/cbosa.py"
 p = os.path.join(os.environ.get("TMPDIR", "/tmp"), f"prawo-pl-cbosa-{WERSJA}", "cbosa.py")
 try:
@@ -254,12 +254,35 @@ jest niedostępna albo użytkownik pracuje z orzecznictwem administracyjnym regu
 i zapytaj. W piaskownicy bez trwałego dysku (Cowork, czat z code execution) kopia nie przetrwa sesji —
 tam jej nie proponuj.
 
+**Budowę uruchamiaj w tle, nigdy na pierwszym planie.** `baza zbuduj` z sieci trwa co najmniej kilkanaście
+minut (pomiar: 20 minut przy 9–14 MB/s; wolniejsze łącze — dłużej), a z pliku ok. 10 minut. To więcej niż
+limit czasu jednego polecenia w narzędziach agentów (w Claude Code najwyżej 10 minut na pierwszym planie).
+Polecenie zabite przez limit zostawia budowę przerwaną, a ponowione pobiera archiwum od początku i pomija
+tylko wczytane paczki, więc na pierwszym planie budowa może nie skończyć się nigdy. To samo dotyczy
+`baza aktualizuj`, gdy NSA wydał nowszy plik.
+
+1. Uruchom polecenie w tle środkami swojego narzędzia (w Claude Code: narzędzie Bash z `run_in_background`).
+   Gdy narzędzie nie ma trybu tła:
+   `nohup python3 "$CBOSA" baza zbuduj > "${TMPDIR:-/tmp}/cbosa-budowa.log" 2>&1 &`
+2. Zaraz po starcie sprawdź `baza stan`. Wiersz `Budowa w toku` znaczy, że proces działa. Powiedz
+   użytkownikowi, że budowa trwa w tle, i wróć do jego zadania — do końca budowy zapytania działają tak, jakby
+   kopii nie było.
+3. Nie uruchamiaj drugiego `baza zbuduj`, żeby sprawdzić postęp: druga budowa kończy się błędem „plik roboczy
+   … jest zajęty — trwa już inna budowa kopii”. Postęp i wynik czytaj z `baza stan` — gdy narzędzie zgłosi
+   koniec polecenia albo gdy użytkownik zapyta, nie w pętli.
+4. Odczyt `baza stan`: pierwszy wiersz `gotowa` — kopia działa, powiedz to użytkownikowi; `Budowa przerwana,
+   wczytano ok. N% archiwum` — proces nie żyje, uruchom `baza zbuduj` jeszcze raz, znowu w tle; wiersz `BŁĄD`
+   w wyjściu budowy — przekaż użytkownikowi jego treść.
+5. Gdy nie możesz zostawić procesu w tle (narzędzie tego nie umie, sesja zaraz się kończy), nie zaczynaj
+   budowy. Podaj użytkownikowi gotowe polecenie do jego terminala — `python3 <pełna ścieżka cbosa.py> baza
+   zbuduj` — i poproś o znak, gdy zobaczy wiersz `Budowa zakończona`.
+
 - `baza zbuduj [--katalog K] [--plik ARCHIWUM.tgz]` — buduje kopię z serwera NSA; `--plik` z archiwum
   pobranego ręcznie (np. gdy środowisko blokuje serwer plików); `--katalog` wskazuje inny dysk i jest
   zapamiętywany. Przerwaną budowę wznawia to samo polecenie. Kopia w budowie nie jest używana do zapytań.
 - `baza stan` — czy kopia jest gotowa, z jakiego dnia, ile zajmuje.
-- `baza aktualizuj` — gdy NSA wydał nowszy pełny plik, buduje kopię od nowa (plików przyrostowych ta
-  wersja jeszcze nie obsługuje).
+- `baza aktualizuj` — gdy NSA wydał nowszy pełny plik, buduje kopię od nowa, więc także w tle (plików
+  przyrostowych ta wersja jeszcze nie obsługuje).
 - `baza usun` — usuwa kopię i plik roboczy.
 
 Domyślne miejsce: `~/.prawo-pl-cbosa/baza/` (zmienne `CBOSA_BAZA`, `CBOSA_DANE`).

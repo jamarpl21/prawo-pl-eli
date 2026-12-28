@@ -1,6 +1,6 @@
 ---
 name: prawo-pl-eureka
-version: 2.8.0
+version: 2.8.1
 description: >-
   Odpytuje publiczne API systemu EUREKA Ministerstwa Finansów (eureka.mf.gov.pl) — bazę
   INTERPRETACJI PODATKOWYCH: interpretacje indywidualne Dyrektora KIS i ogólne Ministra Finansów
@@ -52,7 +52,7 @@ EUREKA="${CLAUDE_PLUGIN_ROOT}/skills/prawo-pl-eureka/scripts/eureka.py"
 #    sprawdzana w kodzie przed zapisem i przed każdym uruchomieniem; niezgodna = helper nie startuje.
 [ -f "$EUREKA" ] || EUREKA=$(python3 - <<'EOF'
 import hashlib, os, sys, urllib.request
-WERSJA, SHA256 = "2.8.0", "32b756a3379746353c1a09fc5e97092663a1e719acad7ac0634ca8e0bf359f28"
+WERSJA, SHA256 = "2.8.1", "f1dea64571e27d70bc7d0f92d4ddc7fc09c7d4a8e0a1dab0c0640f02174e9ba2"
 URL = f"https://raw.githubusercontent.com/jamarpl21/prawo-pl-eli/v{WERSJA}/plugins/prawo-pl-eureka/skills/prawo-pl-eureka/scripts/eureka.py"
 p = os.path.join(os.environ.get("TMPDIR", "/tmp"), f"prawo-pl-eureka-{WERSJA}", "eureka.py")
 try:

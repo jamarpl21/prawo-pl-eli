@@ -71,7 +71,7 @@ try:
 except ImportError:  # Python zbudowany bez sqlite3: nie ma lokalnej kopii ani pamięci, sieć działa normalnie
     sqlite3 = None
 
-__version__ = "2.8.0"  # trzymaj w zgodzie z plugin.json (sprawdza tools/validate.py)
+__version__ = "2.8.1"  # trzymaj w zgodzie z plugin.json (sprawdza tools/validate.py)
 BASE = "https://orzeczenia.nsa.gov.pl"
 CONTENT_HOSTS = ("orzeczenia.nsa.gov.pl",)
 

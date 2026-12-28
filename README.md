@@ -212,14 +212,14 @@ Zanim zaczniesz, sprawdź trzy rzeczy:
 **Sposób 1: terminal (zalecany).** Pobieranie trwa od kilkunastu minut wzwyż, a terminal pokazuje postęp
 i nie przerywa długiego polecenia.
 
-1. Ustaw zmienną `C` na ścieżkę silnika `cbosa.py` w wersji 2.8.0. Wybierz jeden wariant:
+1. Ustaw zmienną `C` na ścieżkę silnika `cbosa.py` w wersji 2.8.1. Wybierz jeden wariant:
 
    - **Plugin zainstalowany w Claude Code.** Silnik jest już na dysku, w katalogu pluginów Claude Code, więc
      nic nie pobierasz:
 
      ```bash
      C=~/.claude/plugins/cache/gibek-skills/prawo-pl-cbosa
-     C=$C/2.8.0/skills/prawo-pl-cbosa/scripts/cbosa.py
+     C=$C/2.8.1/skills/prawo-pl-cbosa/scripts/cbosa.py
      ```
 
    - **Sklonowane repo.** W głównym katalogu repo:
@@ -234,7 +234,7 @@ i nie przerywa długiego polecenia.
 
      ```bash
      R=https://raw.githubusercontent.com/jamarpl21
-     R=$R/prawo-pl-eli/v2.8.0/plugins/prawo-pl-cbosa
+     R=$R/prawo-pl-eli/v2.8.1/plugins/prawo-pl-cbosa
      curl -fsSLO $R/skills/prawo-pl-cbosa/scripts/cbosa.py
      C=cbosa.py
      ```
@@ -245,7 +245,7 @@ i nie przerywa długiego polecenia.
    python3 "$C" --version
    ```
 
-   Polecenie ma wypisać `cbosa.py 2.8.0`. Jeśli zgłasza brak pliku, użyj wariantu z pobraniem. Kolejne kroki
+   Polecenie ma wypisać `cbosa.py 2.8.1`. Jeśli zgłasza brak pliku, użyj wariantu z pobraniem. Kolejne kroki
    wykonaj w tym samym oknie terminala, bo zmienna `C` istnieje tylko w nim.
 
 2. Zbuduj kopię:
@@ -273,9 +273,10 @@ i nie przerywa długiego polecenia.
 > Zbuduj lokalną kopię bazy NSA dla skilla CBOSA.
 
 Agent uruchamia silnik z zainstalowanego pluginu (`cbosa.py baza zbuduj`), a skill każe mu najpierw podać
-rozmiar pobrania i zapytać o zgodę. Jedno polecenie agenta ma jednak limit czasu (w Claude Code najwyżej 10 minut na
-pierwszym planie), a pobieranie zwykle trwa dłużej. Poproś więc o uruchomienie budowy w tle albo zbuduj
-kopię w terminalu.
+rozmiar pobrania i zapytać o zgodę. Od 2.8.1 skill każe też uruchomić budowę w tle, bo jedno polecenie
+agenta ma limit czasu (w Claude Code najwyżej 10 minut na pierwszym planie), a pobieranie trwa dłużej. Agent
+zgłasza start budowy i wraca do pracy; o jej stan zapytaj go w dowolnej chwili (sprawdza `baza stan`). Jeśli
+narzędzie agenta nie umie zostawić procesu w tle, agent poda polecenie do wklejenia w terminalu.
 
 Po zbudowaniu kopii te same dwa sposoby służą do pozostałych poleceń:
 
@@ -446,19 +447,20 @@ Każdy tag `v*` publikuje po jednym zipie na plugin w GitHub Releases
 dla każdego z dziewięciu pluginów):
 
 ```bash
-claude --plugin-dir ./prawo-pl-saos-v2.8.0.zip
+claude --plugin-dir ./prawo-pl-saos-v2.8.1.zip
 # albo zdalnie, bez pobierania:
-claude --plugin-url https://github.com/jamarpl21/prawo-pl-eli/releases/download/v2.8.0/prawo-pl-saos-v2.8.0.zip
+claude --plugin-url https://github.com/jamarpl21/prawo-pl-eli/releases/download/v2.8.1/prawo-pl-saos-v2.8.1.zip
 ```
 
-### Aktualizacja do 2.8.0
+### Aktualizacja z wersji 2.7.x lub starszej
 
 Aktualizację uruchamia `/plugin marketplace update` (Claude Code) albo `codex plugin marketplace upgrade`
 (Codex); w Claude Desktop wystarczą włączone auto-aktualizacje marketplace'u. Po aktualizacji nie trzeba nic
-robić: wszystkie skille działają jak dotąd. Wersja 2.8.0 zmienia tylko skill `prawo-pl-cbosa`; pozostałe
-osiem pluginów dostało sam nowy numer wersji.
+robić: wszystkie skille działają jak dotąd. Wersje 2.8.0 i 2.8.1 zmieniają tylko skill `prawo-pl-cbosa`;
+pozostałe osiem pluginów dostało sam nowy numer wersji. Jeśli masz już 2.8.0, wersja 2.8.1 zmienia jedynie
+instrukcję dla agenta: budowę lokalnej kopii uruchamia on w tle.
 
-W `prawo-pl-cbosa` trzy rzeczy zmieniają się bez Twojego udziału:
+W `prawo-pl-cbosa` trzy rzeczy zmieniają się od 2.8.0 bez Twojego udziału:
 
 - Każdy wynik `szukaj`, `sygnatura` i `orzeczenie` zaczyna się wierszem `Pokrycie:`, który mówi, skąd wynik
   pochodzi. Jeśli czytasz wynik tekstowy własnym skryptem, uwzględnij ten nowy pierwszy wiersz; pola `--json`
@@ -751,7 +753,7 @@ docs/                                    # raport audytu merytorycznego, lista z
 
 ## Wersjonowanie
 
-Wszystkie pluginy są wersjonowane **razem (lockstep)** — jedna wersja (obecnie **2.8.0**) zadeklarowana
+Wszystkie pluginy są wersjonowane **razem (lockstep)** — jedna wersja (obecnie **2.8.1**) zadeklarowana
 we wszystkich miejscach, identyczna; `tools/validate.py` wymusza to w CI:
 
 - `plugins/<plugin>/.claude-plugin/plugin.json` i `.codex-plugin/plugin.json` (pole `version`) — wszystkie pluginy,

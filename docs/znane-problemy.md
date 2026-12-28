@@ -1,6 +1,6 @@
 # Znane problemy wpływające na rzetelność danych
 
-Stan na wydanie **2.8.0** (28.12.2026). Lista obejmuje tylko to, co może sprawić, że wynik narzędzia
+Stan na wydanie **2.8.1** (28.12.2026). Lista obejmuje tylko to, co może sprawić, że wynik narzędzia
 jest niepełny, mylący albo niesprawdzony. Nie znamy przypadku, w którym silnik zmyśla dane — każdy
 punkt niżej to albo wada odczytu, albo błąd w samym źródle urzędowym, albo obszar, którego nie dało się
 porównać z niezależnym źródłem.
